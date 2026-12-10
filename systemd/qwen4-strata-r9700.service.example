@@ -1,0 +1,25 @@
+[Unit]
+Description=Qwen4-35B-A3B Strata HIP Server on 1x Radeon AI PRO R9700 (gfx1201)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_USER
+SupplementaryGroups=video render
+Environment=STRATA_HOME=/home/YOUR_USER/strata-qwen4-r9700
+Environment=PORT=18041
+# Presets: 6x128k-vram | 6x256k-vision | 4x256k-vision | 8x256k-vision | 8x128k-hot80k
+Environment=PROFILE=6x128k-vram
+Environment=PLE_IO=direct
+Environment=EFFORT=off
+# Needed if using streamed host KV (--kv-resident > 0) or PLE_IO=ram
+LimitMEMLOCK=infinity
+ExecStart=/home/YOUR_USER/Qwen4-35B-A3B-Strata-1x-R9700/serve.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

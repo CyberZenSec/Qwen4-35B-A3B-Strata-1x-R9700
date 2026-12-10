@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Launch Qwen4-35B-A3B on 1x AMD Radeon AI PRO R9700 32 GB (gfx1201) at 100% GPU experts (10,240/10,240).
+#
+# Verified presets (select via PROFILE=...):
+#   6x128k-vram    (default) 6x128K (786K)  all-VRAM int8 KV, text-only  -> 161 c=1, 228 c=6, 4.2K tok/s @ 120.5K
+#   6x256k-vision            6x256K (1.57M) int8 KV (48K hot) + GPU vis  -> 160 c=1, 225 c=6, 16 img in 4.21s
+#   4x256k-vision            4x256K (1.05M) int8 KV (96K hot) + GPU vis  -> 160 c=1, 190 c=4, 2.4K tok/s @ 237.7K
+#   8x256k-vision            8x256K (2.10M) k8v4 KV (48K hot) + GPU vis  -> 148 c=1, 244 c=8, 2.1M total slot ctx
+#   8x128k-hot80k            8x128K (1.05M) int8 KV (80K hot), text-only -> 160 c=1, 247 c=8, 3.0K tok/s @ 120.5K
+set -euo pipefail
+
+STRATA_HOME="${STRATA_HOME:-$HOME/strata-qwen4-r9700}"
+MODELS_DIR="${MODELS_DIR:-$STRATA_HOME/models}"
+BIN_DIR="${BIN_DIR:-$STRATA_HOME/bin-gfx1201-w64}"
+CTRL_DIR="${CTRL_DIR:-$STRATA_HOME/src/Strata/terminal}"
+PYBIN="${PYBIN:-python3}"
+
+PROFILE="${PROFILE:-6x128k-vram}"
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-18041}"
+PLE_IO="${PLE_IO:-direct}"            # direct = works on 32 GB RAM hosts; ram = optional on >=64 GB RAM
+EFFORT="${EFFORT:-off}"               # off | low | medium | high
+BATCH_DF2="${BATCH_DF2:-0}"           # DFlash2 on solo (c=1), off during multi-lane batching
+EXTRA_BATCH="${EXTRA_BATCH:-1}"       # 1 = 6 extra batch switches (+5-7% c=4/c=6/c=8 at 0 VRAM)
+WIN_PREFILL="${WIN_PREFILL:-1}"       # 1 = gfx12 prefill switch stack (+4.4% at 16K prefill)
+
+# Apply preset defaults (any individual variable can still be overridden via env)
+case "$PROFILE" in
+  6x128k-vram)
+    : "${BATCH:=6}" "${MAX_CTX:=131072}" "${KV_FMT:=int8}" "${KV_RESIDENT:=0}"
+    : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=auto:16384}" "${VISION:=0}"
+    ;;
+  6x256k-vision)
+    : "${BATCH:=6}" "${MAX_CTX:=262144}" "${KV_FMT:=int8}" "${KV_RESIDENT:=49152}"
+    : "${VRAM_RESERVE_MIB:=2200}" "${PREFILL:=auto:16384}" "${VISION:=1}"
+    ;;
+  4x256k-vision)
+    : "${BATCH:=4}" "${MAX_CTX:=262144}" "${KV_FMT:=int8}" "${KV_RESIDENT:=98304}"
+    : "${VRAM_RESERVE_MIB:=2200}" "${PREFILL:=auto:16384}" "${VISION:=1}"
+    ;;
+  8x256k-vision)
+    : "${BATCH:=8}" "${MAX_CTX:=262144}" "${KV_FMT:=k8v4}" "${KV_RESIDENT:=49152}"
+    : "${VRAM_RESERVE_MIB:=2200}" "${PREFILL:=auto:16384}" "${VISION:=1}"
+    ;;
+  8x128k-hot80k)
+    : "${BATCH:=8}" "${MAX_CTX:=131072}" "${KV_FMT:=int8}" "${KV_RESIDENT:=81920}"
+    : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=auto:16384}" "${VISION:=0}"
+    ;;
+  *)
+    echo "Unknown PROFILE '$PROFILE'. Choose: 6x128k-vram | 6x256k-vision | 4x256k-vision | 8x256k-vision | 8x128k-hot80k" >&2
+    exit 1
+    ;;
+esac
+
+CONV_CACHE_MIB="${CONV_CACHE_MIB:-2048}"
+DRAFT_CAP="${DRAFT_CAP:-4}"
+DRAFT_CONF="${DRAFT_CONF:-0.10}"
+
+TRUNK_GGUF="${TRUNK_GGUF:-$MODELS_DIR/trunk40-UD-IQ4_XS.gguf}"
+PACK_DIR="${PACK_DIR:-$MODELS_DIR/pack}"
+PLE_GGUF="${PLE_GGUF:-$MODELS_DIR/Qwen4-35B-A3B-engram-Q8_0.gguf_file}"
+EXPERT_PROFILE="${EXPERT_PROFILE:-$MODELS_DIR/expert-profile-40x256-real.bin}"
+DFLASH2_PACK="${DFLASH2_PACK:-$MODELS_DIR/dflash2-q4sel.pack}"
+DRAFT_VOCAB="${DRAFT_VOCAB:-$MODELS_DIR/draft_vocab_en.bin}"
+MMPROJ_GGUF="${MMPROJ_GGUF:-$MODELS_DIR/mmproj-BF16.gguf}"
+VISION_BIN="${VISION_BIN:-$BIN_DIR/strata-vision-hip}"
+TOKENIZER_DIR="${TOKENIZER_DIR:-$PACK_DIR/tokenizer}"
+CONFIG_PATH="${CONFIG_PATH:-$STRATA_HOME/active-config.json}"
+LOG_PATH="${LOG_PATH:-$STRATA_HOME/engine.log}"
+
+"$PYBIN" - "$CONFIG_PATH" << PY
+import json, sys
+
+cfg_path = sys.argv[1]
+batch = int("$BATCH")
+kv_res = int("$KV_RESIDENT")
+vision = "$VISION" == "1"
+extra_batch = "$EXTRA_BATCH" == "1"
+win_prefill = "$WIN_PREFILL" == "1"
+
+args = [
+    "--pack", "$PACK_DIR",
+    "--native", "$TRUNK_GGUF",
+    "--native-dense-gguf", "$TRUNK_GGUF",
+    "--ple-gguf", "$PLE_GGUF",
+    "--ple-io", "$PLE_IO",
+    "--expert-profile", "$EXPERT_PROFILE",
+    "--expert-cache", "auto",
+    "--mmap-experts",
+    "--prefill", "$PREFILL",
+    "--vram-reserve-mib", "$VRAM_RESERVE_MIB",
+    "--max-context", "$MAX_CTX",
+    "--kv", "$KV_FMT",
+    "--prompt-cache", "6",
+    "--prompt-cache-every", "2048",
+    "--prompt-cache-tail",
+    "--conversation-cache-mib", "$CONV_CACHE_MIB",
+    "--draft", "dflash2",
+    "--draft-model", "$DFLASH2_PACK",
+    "--draft-fallback", "none",
+    "--draft-tap", "block-input",
+    "--spec", "8",
+    "--draft-cap", "$DRAFT_CAP",
+    "--draft-conf", "$DRAFT_CONF",
+    "--suffix-draft", "3",
+    "--lookup-max-t", "64",
+    "--mtp-draft-vocab", "$DRAFT_VOCAB",
+]
+if kv_res > 0:
+    args += ["--kv-resident", str(kv_res)]
+if batch > 1:
+    args += ["--batch", str(batch)]
+if vision:
+    args += ["--vision"]
+
+# Explicit PR #9165 bit-exact gfx12 switches (work on both stock main and PR #9165)
+env = {
+    "STRATA_ROUTE_WIN": "1",
+    "STRATA_Q8_PACKED": "1",
+}
+if batch > 1:
+    env.update({
+        "STRATA_CKPT_POOL": "1",
+        "STRATA_CKPT_POOL_READY": "4",
+        "STRATA_SLOT_CKPT_MOVE": "1",
+        "STRATA_SLOT_COPY_DIRECT": "1",
+        "STRATA_SLOT_COPY_BATCHSYNC": "1",
+        "STRATA_BATCH_GDN_GROUPS": "1",
+        "STRATA_BATCH_ATTN_ROWS": "1",
+        "STRATA_BATCH_SELF_COMMIT": "1",
+        "STRATA_QSA_SLOTS": "1",
+        "STRATA_BATCH_DF2": "$BATCH_DF2",
+    })
+    if extra_batch:
+        env.update({
+            "STRATA_BATCH_ASYNC_COMMIT": "1",
+            "STRATA_BATCH_PLE_OVERLAP": "1",
+            "STRATA_BATCH_QSA_STREAM_OPT": "1",
+            "STRATA_BATCH_SIDE_MIXER": "1",
+            "STRATA_BATCH_CONCURRENT_READ": "1",
+            "STRATA_BATCH_SLOT_RUNS": "1",
+        })
+if kv_res > 0:
+    env.update({
+        "STRATA_KV_STREAM_FAST": "1",
+        "STRATA_KV_HOST_LAZY": "1",
+    })
+if win_prefill:
+    env.update({
+        "STRATA_PF_FUSED": "1",
+        "STRATA_PF_FUSED_Q8D": "1",
+        "STRATA_PF_F16": "2",
+        "STRATA_PF_GEMM": "1",
+        "STRATA_PA_FAST": "1",
+        "STRATA_PF_DM16": "1",
+        "STRATA_PF_P1A": "1",
+        "STRATA_PF_P1A_L2": "1",
+        "STRATA_PF_R16": "1",
+        "STRATA_PF_FUSE_INJECT": "1",
+        "STRATA_HIP_WMMA": "1",
+        "STRATA_SELECT_WMMA": "1",
+        "STRATA_SELECT_ALT_MIN_TOKENS": "0",
+    })
+
+cfg = {
+    "exe": "$BIN_DIR/strata",
+    "args": args,
+    "cwd": "$CTRL_DIR",
+    "tokenizer": "$TOKENIZER_DIR",
+    "model_name": "qwen4-35b-a3b-ud-iq4_xs",
+    "arch": "qwen4exp_q4_lite",
+    "backend": "hip",
+    "drafting": "manual",
+    "parallel": batch,
+    "host": "$HOST",
+    "port": int("$PORT"),
+    "lib_dirs": [],
+    "env": env,
+    "effort": "$EFFORT",
+    "log": "$LOG_PATH",
+}
+if vision:
+    cfg["vision"] = {
+        "exe": "$VISION_BIN",
+        "mmproj": "$MMPROJ_GGUF",
+        "model": "$TRUNK_GGUF",
+        "gpu": True,
+        "elastic": False,
+        "max_tokens": 1024,
+    }
+
+with open(cfg_path, "w") as f:
+    json.dump(cfg, f, indent=2)
+PY
+
+echo "Launching profile=$PROFILE (batch=$BATCH, max_ctx=$MAX_CTX, kv=$KV_FMT, kv_resident=$KV_RESIDENT, vision=$VISION, ple_io=$PLE_IO) on ${HOST}:${PORT}"
+cd "$CTRL_DIR"
+exec "$PYBIN" -m serve.server \
+  --engine strata \
+  --config "$CONFIG_PATH" \
+  --host "$HOST" \
+  --port "$PORT" \
+  --no-api-key
