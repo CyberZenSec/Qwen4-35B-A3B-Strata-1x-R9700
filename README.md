@@ -1,70 +1,58 @@
-# Qwen4-35B-A3B on 1× AMD Radeon AI PRO R9700 32 GB — Up to 8 Lanes × 256K (`2.1M` Ctx) + GPU Vision (Strata HIP `gfx1201` + PR `#9165` & `#9169`)
+# Qwen4-35B-A3B on 1× AMD Radeon AI PRO R9700 32 GB — Up to `313 tok/s` Solo · `8,671 tok/s` Prefill · `334 tok/s` @ `c=8` (Strata `v0.2.32` HIP `gfx1201` + PR `#9165`)
 
-Reproducible recipe for serving **Qwen4-35B-A3B (`UD-IQ4_XS`)** on a **single AMD Radeon AI PRO R9700 32 GB (`gfx1201`, RDNA4, Linux ROCm HIP)** while keeping **100% of MoE experts (`10,240 / 10,240`) resident in VRAM** with zero evictions — from **all-VRAM `6 × 128K` (`228 tok/s` @ `c=6`, `4,216 tok/s` @ `120.5K`)** up to **`6 × 256K` (`1.57M` ctx) / `8 × 256K` (`2.10M` ctx) with resident GPU vision (`951 MiB`, `16` images in `4.21s`)**.
+Reproducible recipe for serving **Qwen4-35B-A3B (`UD-IQ4_XS`)** on a **single AMD Radeon AI PRO R9700 32 GB (`gfx1201`, RDNA4, Linux ROCm HIP)** while keeping **100% of MoE experts (`10,240 / 10,240`) resident in VRAM** with zero evictions — updated for **[Strata v0.2.32](https://github.com/Niko1221/Strata/releases/tag/v0.2.32)** (`0.1.81` HIP `rx9070` with native `STRATA_R9700_Q4` kernels & Hybrid Tree32 DFlash2).
 
-## Verified Results (`1× Radeon AI PRO R9700 32 GB`, `gfx1201`, ROCm `7.0.51831`, Linux)
+> **Huge jump in Strata `v0.2.32` (`0.1.81` HIP `rx9070`):**  
+> Upstream merged `owner/r9700-1213` (`STRATA_R9700_Q4`), roughly **doubling** R9700 decode & prefill on `UD-IQ4_XS` compared to `v0.1.78` (`149 → 254–313 tok/s` solo, `4,216 → 8,671 tok/s` 19K prefill, `228 → 334 tok/s` multi-lane).
+> - **[PR #9165](https://github.com/Niko1221/Strata/pull/9165)** (`ROUTE_WIN` + `>= 22 GiB` VRAM-gated `Q8_PACKED` + 9-switch parallel stack) still stacks a clean **`+1.1%` to `+3.4%`** exact gain on top of `v0.2.32` exact defaults.
+> - **[PR #9169](https://github.com/Niko1221/Strata/pull/9169)** (`--draft-cap 4 --draft-conf 0.10`) was **closed as superseded on R9700**: `v0.2.32`'s R9700 Hybrid Tree32 (`cap=8, conf=0.30`) beats `cap=4 / conf=0.10` by `+12–13%` on code/JSON (`253.6/244.8` vs `224.9/218.5`) — do **not** pass `--draft-cap 4` on `v0.2.32`!
 
-Engine: **`Strata v0.1.78` (`7db50583b`) + PR `#9165` (`a55ea2820`) + PR `#9169` (`b478816bf`)**, native `gfx1201`, `q4_lite`, `W64` (`STRATA_WINDOW_MAX_T=64`) + `strata-vision-hip`  
-Quants: **`UD-IQ4_XS`** trunk (100% GPU, `10,240/10,240` experts) · **`Q8_0`** Engram/PLE (`--ple-io direct`, runs on 32 GB RAM hosts) · **`int8` / `k8v4`** KV · **`DFlash2 Q4_0` + `Q4_0` selector** (`213 MiB`, `--draft-cap 4 --draft-conf 0.10`) + **`W64` suffix draft** · optional **`mmproj-BF16.gguf`** GPU vision (`951 MiB`)
+## Verified Results — Strata `v0.2.32` (`0.1.81` HIP `rx9070`, `1× R9700 32 GB`)
 
-### Winning `100%` GPU-Expert Profiles (`PROFILE=... ./serve.sh`)
-| Profile (`PROFILE=`) | Lanes × Ctx (Total) | KV & Hot VRAM | Vision | Solo Code / Prose / JSON | Multi-Lane Agg (`c=4 / 6 / 8`) | Long Prefill & Depth Decode (`ORION-9173402` PASS) | Free VRAM |
-|---|---|---|---:|---|---|---|---:|
-| **`6x128k-vram`** *(default, fastest all-VRAM)* | `6 × 128K` (**`786K`**) | `int8` **100% VRAM** (`9.28 GiB`) | Text-only | **`161.1`** / `96.4` / `111.9` *(CLI W64: `171.1`)* | **`198.1`** / **`228.0`** (`38.0/lane`) / — | **`4,216 tok/s`** @ 120.5K · **`115.9 tok/s`** dec | `922 MiB` |
-| **`6x256k-vision`** *(best balanced + GPU vision)* | `6 × 256K` (**`1.57M`**) | `int8` `48K` hot/lane (`5.60 GiB`) | **GPU (`951 MiB`)** `16` img in **`4.21s`** | **`159.6`** / — / — | `188.8` / **`225.4`** (`37.6/lane`) / — | `905 tok/s` @ 237.7K · **`101.3 tok/s`** dec | `3,938 MiB` |
-| **`4x256k-vision`** *(fastest deep 256K + vision)* | `4 × 256K` (**`1.05M`**) | `int8` `96K` hot/lane (`5.67 GiB`) | **GPU (`951 MiB`)** `8` img in **`2.86s`** | **`159.8`** / — / — | **`189.7`** (`47.4/lane`) / — / — | **`2,415 tok/s`** @ 237.7K · **`102.5 tok/s`** dec | `3,370 MiB` |
-| **`8x256k-vision`** *(max lanes + 2.1M + vision)* | `8 × 256K` (**`2.10M`**) | `k8v4` `48K` hot/lane (`6.58 GiB`) | **GPU (`951 MiB`)** `8` img in `3.68s` | `148.2` / — / — | `187.3` / `222.7` / **`243.9`** (`30.5/lane`) | `683 tok/s` @ 237.7K · **`104.4 tok/s`** dec | `3,026 MiB` |
-| **`8x128k-hot80k`** *(max concurrency text-only)* | `8 × 128K` (**`1.05M`**) | `int8` `80K` hot/lane (`8.54 GiB`) | Text-only | `159.8` / `96.2` / `107.5` | `193.8` / `225.9` / **`247.4`** (`30.9/lane`) | **`2,967 tok/s`** @ 120.5K · **`110.8 tok/s`** dec | `2,152 MiB` |
+Engine: **Official `strata-q4-lite-0.1.81-linux-x86_64-hip-rx9070.tar.gz` + Control `0.1.82`** (self-contained ROCm 7 libs + `strata-vision-hip`)  
+Quants: **`UD-IQ4_XS`** (`10,240/10,240` GPU experts) · **`Q8_0`** Engram/PLE (SSD `--ple-io mmap`) · **`int8`** all-VRAM KV (`8 × 32K`) · **`DFlash2 Q4_0` + `Q4_0` selector** (`213 MiB`, R9700 `44.5 MiB` Q4_0 draft head + Hybrid Tree32)
 
-*All 5 profiles keep **`10,240 / 10,240` (100%)** GPU-resident experts, pass `ORION-9173402` mid-haystack needle retrieval, and (when vision is enabled) run `strata-vision-hip` strictly on GPU (`vision_cpu_fallback: false`, color-position accuracy check **PASS**).*
+| Arm (`UD-IQ4_XS`, `8 × 32K` All-VRAM, `10,240/10,240` Experts) | Free VRAM | Solo Code / JSON / Prose | 4.7K / 19.3K Prefill | `c=4` Agg | `c=6` Agg | `c=8` Agg | Tool Call |
+|---|---:|---|---:|---:|---:|---:|:---:|
+| **`v0.2.32` Fast (`STRATA_R9700_Q4=1`)** *(hipBLASLt + Tree32)* | **`6,544 MiB`** | **`311.1` / `313.2` / `159.8`** | **`7,340 / 8,671`** | **`242.2`** (`60.6/l`) | **`297.2`** (`49.5/l`) | **`334.0`** (`41.8/l`) | **PASS** |
+| **`v0.2.32` Exact + PR `#9165`** *(bit-exact, `ATTN_ROWS=on`)* | `5,902 MiB` | **`256.3` / `248.0`** / `128.5` | `3,646 / 4,829` | `200.6` (`50.2/l`) | **`250.7`** (`41.8/l`) | **`288.1`** (`36.0/l`) | **PASS** |
+| **`v0.2.32` Exact (stock default)** *(bit-exact, Tree32 `cap=8`)* | `6,482 MiB` | `253.6` / `244.8` / `128.4` | `2,850* / 4,806` | `199.5` (`49.9/l`) | `242.4` (`40.4/l`) | `283.7` (`35.5/l`) | **PASS** |
+| `v0.2.32` Exact + `--draft-cap 4 --draft-conf 0.10` *(old `#9169`)* | `6,490 MiB` | `224.9` / `218.5` / `138.9` | `3,754 / 4,851` | — | — | — | **PASS** |
 
-### Upstream `gfx12` PR Speedups (100% Bit-Exact Greedy Parity)
+*\*Cold mmap on first arm; warm exact 4.7K prefill is `~3,650–3,750 tok/s`. Full JSON receipts: [results/gfx1201_v0232_results.json](results/gfx1201_v0232_results.json).*
 
-1. **[Niko1221/Strata#9165](https://github.com/Niko1221/Strata/pull/9165)** — Linux `gfx12` `STRATA_ROUTE_WIN=1` + `STRATA_Q8_PACKED=1` + 9-switch `parallel_stack_table`:
-   - **Solo CLI (`n=3` interleaved medians, `5/5` bit-exact):** `struct_json` `123.7 → 140.3` (`+13.4%`), `code` `123.1 → 138.3` (`+12.3%`), `hard_prose` `107.2 → 118.2` (`+10.3%`), `w64_edit` `140.8 → 166.3` (`+18.1%`), `code (conf=0.15)` `129.7 → 149.8 tok/s` (`+15.5%`).
-   - **Clean `6 × 128K` (`10,240/10,240` experts) serve A/B:**
-
-| Config (`6 × 128K` all-VRAM `int8`, `10,240` experts) | `c=1` Code | `c=4` Agg | `c=6` Agg |
-|---|---:|---:|---:|
-| Stock `main` (`7db50583b`) | `130.1 tok/s` | `142.2 tok/s` (`35.6/lane`) | `153.1 tok/s` (`25.5/lane`) |
-| **PR `#9165` defaults** | **`149.0 tok/s` (`+14.5%`)** | **`187.1 tok/s` (`+31.6%`)** | **`213.1 tok/s` (`+39.2%`)** |
-| **PR `#9165` + `EXTRA_BATCH=1`** *(0 extra VRAM)* | `148.8 tok/s` (`+14.4%`) | **`198.1 tok/s` (`+39.3%`)** | **`228.0 tok/s` (`+48.9%`)** |
-
-2. **[Niko1221/Strata#9169](https://github.com/Niko1221/Strata/pull/9169)** — Linux `gfx12` DFlash2 auto-defaults (`--draft-cap 4 --draft-conf 0.10`):
-   - **Zero-flag DFlash2 CLI (`4/4` bit-exact):** `struct_json` `95.1 → 143.4` (**`+50.8%`**), `code` `111.5 → 156.2` (**`+40.1%`**), `hard_prose` `78.1 → 128.6` (**`+64.8%`**), `w64_edit` `148.5 → 170.7 tok/s` (**`+14.9%`**).
-3. **16K Prefill Stack (`WIN_PREFILL=1` + `--prefill auto:16384`):**
-   - `--prefill 8192`: `2,766.0 e2e / 3,477.3 kernel tok/s`
-   - `--prefill 16384` (stock `gfx12` ceiling): `3,062.4 e2e / 3,956.8 kernel tok/s`
-   - `--prefill 16384` + `WIN_PREFILL=1`: **`3,152.3 e2e / 4,132.2 kernel tok/s`** (`+4.4%` over 16K base, exact needle parity).
+> **Note on `v0.2.32` VRAM admission guard at `128K`:** When running `--max-context 131072` **without** `--kv-resident`, `v0.2.32`'s R9700 admission guard automatically caps resident all-VRAM slots `8 → 3` (`1.55 GiB/slot`) to preserve `10,240/10,240` GPU experts + `5.38 GiB` headroom. Use `PROFILE=8x32k-vram` for all-VRAM 8-lane serving, or use `--kv-resident` (`6x256k-vision`, `4x256k-vision`, `8x256k-vision`, `8x128k-hot80k`) for deep `128K–256K` multi-lane context.
 
 ---
 
-## Why This Recipe Works (The Golden Rule & Key Tricks)
+### Deep Context (`128K–256K`) & Resident GPU Vision Profiles (Verified on `v0.1.78` + `#9165`, `10,240/10,240` Experts)
+| Profile (`PROFILE=`) | Lanes × Ctx (Total) | KV & Hot VRAM | Vision | Solo Code | Multi-Lane Agg (`c=4 / 6 / 8`) | Long Prefill & Depth Decode (`ORION-9173402` PASS) | Free VRAM |
+|---|---|---|---:|---:|---|---|---:|
+| **`6x128k-vram`** | `6 × 128K` (**`786K`**) | `int8` **100% VRAM** (`9.28 GiB`) | Text-only | `161.1` | `198.1` / `228.0` / — | **`4,216 tok/s`** @ 120.5K · `115.9` dec | `922 MiB` |
+| **`6x256k-vision`** *(best deep + vision)* | `6 × 256K` (**`1.57M`**) | `int8` `48K` hot/lane (`5.60 GiB`) | **GPU (`951 MiB`)** `16` img in **`4.21s`** | `159.6` | `188.8` / `225.4` / — | `905 tok/s` @ 237.7K · `101.3` dec | `3,938 MiB` |
+| **`4x256k-vision`** *(fastest deep 256K)* | `4 × 256K` (**`1.05M`**) | `int8` `96K` hot/lane (`5.67 GiB`) | **GPU (`951 MiB`)** `8` img in **`2.86s`** | `159.8` | `189.7` / — / — | **`2,415 tok/s`** @ 237.7K · `102.5` dec | `3,370 MiB` |
+| **`8x256k-vision`** *(2.1M ctx + vision)* | `8 × 256K` (**`2.10M`**) | `k8v4` `48K` hot/lane (`6.58 GiB`) | **GPU (`951 MiB`)** `8` img in `3.68s` | `148.2` | `187.3` / `222.7` / `243.9` | `683 tok/s` @ 237.7K · `104.4` dec | `3,026 MiB` |
+| **`8x128k-hot80k`** | `8 × 128K` (**`1.05M`**) | `int8` `80K` hot/lane (`8.54 GiB`) | Text-only | `159.8` | `193.8` / `225.9` / `247.4` | **`2,967 tok/s`** @ 120.5K · `110.8` dec | `2,152 MiB` |
+
+*All profiles keep **`10,240 / 10,240` (100%)** GPU-resident experts, pass `ORION-9173402` mid-haystack needle retrieval, and (when vision is enabled) run `strata-vision-hip` strictly on GPU (`vision_cpu_fallback: false`). Earlier receipts: [results/gfx1201_r9700_results.json](results/gfx1201_r9700_results.json).*
+
+---
+
+## Why This Recipe Works (Key Tricks)
 
 1. **Golden Rule — Never Trade GPU Experts for Extra Hot KV:**
-   - Every winning profile above holds **`10,240 / 10,240` (100%)** MoE experts in VRAM (`~18.5 GiB`).
-   - Pushing `--kv-resident` too high so experts spill to RAM destroys performance:
-     - `6 × 256K` `int8` at `96K` hot KV + vision dropped to `9,391` experts → solo collapsed `159.6 → 102.9 tok/s` (`-35.5%`), `c=6` dropped `225.4 → 197.5 tok/s` (`-12.4%`).
-     - `8 × 256K` `k8v4` at `80K` hot KV + vision dropped to `9,562` experts → solo collapsed `148.2 → 112.9 tok/s` (`-23.8%`), `c=8` dropped `243.9 → 222.6 tok/s` (`-8.7%`).
-2. **DFlash2 `cap=4`, `conf=0.10` + `dflash2-q4sel.pack` + `--draft-fallback none` (Avoid MTP on `gfx1201`):**
-   - Full `T=8` verify windows are disproportionately costly on RDNA4 HIP; capping at `--draft-cap 4 --draft-conf 0.10` yields **`+15%` to `+65%`** faster bit-exact decode.
-   - Use `--draft dflash2 --draft-fallback none` — `--draft mtp` currently hits a GPU page fault (`Page not present`) on `gfx1201`.
-   - `STRATA_BATCH_DF2=0` keeps full DFlash2 + W64 on solo (`c=1`) requests and disables per-slot drafter duplication during multi-lane batching (`c=2..8`), lifting `c=6` from `~190` to `225–228 tok/s`.
-3. **Full `gfx12` Batch Stack (`PR #9165` + `EXTRA_BATCH=1`):**
-   - `serve.sh` sets all 9 `parallel_stack_table` switches plus 6 `EXTRA_BATCH` switches (`STRATA_BATCH_ASYNC_COMMIT`, `STRATA_BATCH_PLE_OVERLAP`, `STRATA_BATCH_QSA_STREAM_OPT`, `STRATA_BATCH_SIDE_MIXER`, `STRATA_BATCH_CONCURRENT_READ`, `STRATA_BATCH_SLOT_RUNS`) explicitly — so you get the full **`+48.9%`** `c=6` gain immediately on stock `main` even before PR `#9165` / `#9169` are merged.
-4. **Resident GPU Vision (`strata-vision-hip`, `951 MiB`, `elastic: false`):**
-   - Set `--vram-reserve-mib 2200` alongside `strata-vision-hip` (`gpu: true, elastic: false`). That keeps the 27-layer `qwen3vl_merger` tower permanently loaded on GPU (`951 MiB`) with zero CPU fallback and `16 × 640×480` images processed end-to-end in **`4.21s` (`263 ms/img`)**.
-5. **Works on 32 GB System RAM (`--ple-io direct`):**
-   - Unlike 24 GB RTX 3090 setups that lock the `20.3 GiB` `Q8_0` PLE table in RAM, `--ple-io direct` reads PLE directly from NVMe with zero RAM lock, leaving `~23 GiB` RAM free on a 32 GB host for streamed `256K` host KV. (On hosts with `≥ 64 GB` RAM, set `PLE_IO=ram` with `LimitMEMLOCK=infinity`.)
-
-### Memory Budget (`1× Radeon AI PRO R9700 32 GB`)
-| Profile | Trunk + 100% Experts | Batch Slots (VRAM) | DFlash2 + W64 | GPU Vision | Free VRAM | Host Pinned KV |
-|---|---:|---:|---:|---:|---:|---:|
-| `6x128k-vram` | `~18.5 GiB` | `9.28 GiB` (`6 × 1.55`) | `~0.58 GiB` | `0` | **`922 MiB`** | `0 GiB` (all-VRAM) |
-| `6x256k-vision` | `~18.5 GiB` | `5.60 GiB` (`6 × 0.93`) | `~0.58 GiB` | `0.93 GiB` | **`3,938 MiB`** | `~15.5 GiB` (lazy) |
-| `4x256k-vision` | `~18.5 GiB` | `5.67 GiB` (`4 × 1.42`) | `~0.58 GiB` | `0.93 GiB` | **`3,370 MiB`** | `10.3 GiB` (`4 × 2.58`, lazy) |
-| `8x256k-vision` | `~18.5 GiB` | `6.58 GiB` (`8 × 0.82`) | `~0.58 GiB` | `0.93 GiB` | **`3,026 MiB`** | `15.9 GiB` (`8 × 1.99`, lazy) |
-| `8x128k-hot80k` | `~18.5 GiB` | `8.54 GiB` (`8 × 1.07`) | `~0.58 GiB` | `0` | **`2,152 MiB`** | `10.3 GiB` (`8 × 1.29`, lazy) |
+   - Every winning profile holds **`10,240 / 10,240` (100%)** MoE experts in VRAM (`~18.5 GiB`). Spilling even 600–850 experts to host RAM drops solo decode by `-24%` to `-36%`.
+2. **Let `v0.2.32`'s R9700 Hybrid Tree32 Run Uncapped + Optional `R9700_FAST=1`:**
+   - Leave `--draft-cap` / `--draft-conf` unset on `v0.2.32` so R9700's Hybrid Tree32 (`cap=8, conf=0.30`) + `44.5 MiB` Q4_0 draft head engage automatically.
+   - Set `R9700_FAST=1` (`STRATA_R9700_Q4=1`) to unlock hipBLASLt tuned prefill (`8,671 tok/s`) and `311–313 tok/s` solo / `334 tok/s` @ `c=8` decode.
+   - Keep `STRATA_BATCH_DF2=0` so solo (`c=1`) gets full Hybrid Tree32 while multi-lane batching (`c=2..8`) avoids drafter duplication across slots.
+3. **Stack PR `#9165` (`ROUTE_WIN`, `Q8_PACKED`, 9-Switch Parallel Stack):**
+   - `serve.sh` sets all PR `#9165` switches explicitly (`STRATA_ROUTE_WIN=1`, `STRATA_Q8_PACKED=1`, plus `STRATA_BATCH_ATTN_ROWS=1` and the 8 companion parallel switches), adding `+1.1%` to `+3.4%` exact gain even on stock `v0.2.32`.
+   - *(Note: `Q8_PACKED` uses `~510 MiB` VRAM, which is trivial on a 32 GB R9700; in PR `#9165` it is gated on `>= 22 GiB` VRAM so 16 GB RX 9060/9070 cards don't lose expert-cache slots.)*
+4. **Keep the `20.3 GiB` PLE Table on NVMe/SSD (`--ple-io direct` or `mmap`):**
+   - Works on 32 GB RAM hosts without `mlock()` thrashing — **never** place the PLE GGUF on a spinning HDD (random 4 KB mmap seeks collapse decode to `<15 tok/s`). On `≥ 64 GB` RAM hosts, set `PLE_IO=ram` with `LimitMEMLOCK=infinity`.
+5. **Resident GPU Vision (`strata-vision-hip`, `951 MiB`, `elastic: false`):**
+   - Set `--vram-reserve-mib 2200` alongside `strata-vision-hip` (`gpu: true, elastic: false`) to keep the 27-layer `qwen3vl_merger` tower permanently loaded on GPU (`16 × 640×480` images in `4.21s`).
 
 ---
 
@@ -72,20 +60,38 @@ Quants: **`UD-IQ4_XS`** trunk (100% GPU, `10,240/10,240` experts) · **`Q8_0`** 
 
 ### 1. Hardware & OS Prerequisites
 - **GPU:** 1× AMD Radeon AI PRO R9700 32 GB (`gfx1201`, RDNA4)
-- **System RAM:** ≥ 32 GB (with `PLE_IO=direct`); ≥ 64 GB if using `PLE_IO=ram`
-- **Software:** Linux x86_64 with `amdgpu` kernel driver (Linux 6.8+), Docker (for clean ROCm `7.0` build & optional containerized runtime), Python 3.10+
+- **System RAM:** ≥ 32 GB (with `PLE_IO=direct` or `mmap` on NVMe/SSD); ≥ 64 GB if using `PLE_IO=ram`
+- **Software:** Linux x86_64 with `amdgpu` kernel driver (Linux 6.8+), Python 3.10+ (Docker optional if building from source)
 
-### 2. Build Native `gfx1201` Wide-64 `strata` + `strata-vision-hip`
+### 2. Get Strata `v0.2.32` (`0.1.81` HIP `rx9070`)
+
+**Option A — Fast Prebuilt Release (recommended, zero compilation, bundled ROCm 7 + `strata-vision-hip`):**
+```bash
+export STRATA_HOME="$HOME/strata-qwen4-r9700"
+mkdir -p "$STRATA_HOME/bin-gfx1201-w64" "$STRATA_HOME/control"
+curl -fL -o /tmp/strata-hip.tar.gz \
+  https://github.com/Niko1221/Strata/releases/download/v0.2.32/strata-q4-lite-0.1.81-linux-x86_64-hip-rx9070.tar.gz
+curl -fL -o /tmp/strata-ctrl.tar.gz \
+  https://github.com/Niko1221/Strata/releases/download/v0.2.32/strata-control-0.1.82-linux-x86_64.tar.gz
+tar -xzf /tmp/strata-hip.tar.gz -C "$STRATA_HOME/bin-gfx1201-w64"
+tar -xzf /tmp/strata-ctrl.tar.gz -C "$STRATA_HOME/control"
+rm -f /tmp/strata-hip.tar.gz /tmp/strata-ctrl.tar.gz
+```
+When using the prebuilt tarball, point `serve.sh` at its bundled Control + ROCm libs:
+```bash
+CTRL_DIR="$STRATA_HOME/control" PYBIN="$STRATA_HOME/control/python/bin/python3" \
+  LD_LIBRARY_PATH="$STRATA_HOME/bin-gfx1201-w64" R9700_FAST=1 ./serve.sh
+```
+
+**Option B — Build Native `gfx1201` Wide-64 from Source (`v0.2.32` + PR `#9165`):**
 ```bash
 export STRATA_HOME="$HOME/strata-qwen4-r9700"
 ./build.sh
 ```
-This clones `Niko1221/Strata`, optionally cherry-picks PR `#9165` + `#9169` (`APPLY_GFX12_PRS=1`), and builds both binaries inside `rocm/dev-ubuntu-24.04:7.0-complete`:
-- `strata`: `-DSTRATA_ENABLE_HIP=ON -DSTRATA_GEOMETRY=q4_lite -DSTRATA_WINDOW_MAX_T=64 -DCMAKE_HIP_ARCHITECTURES=gfx1201`
-- `strata-vision-hip`: `-DSTRATA_VISION_HIP=ON -DSTRATA_VISION_HIP_ARCHS=gfx1201` (set `BUILD_VISION=0` for text-only)
+This clones `Niko1221/Strata` at tag `v0.2.32`, optionally cherry-picks PR `#9165` (`APPLY_GFX12_PRS=1`), and builds both `strata` (`-DSTRATA_ENABLE_HIP=ON -DSTRATA_GEOMETRY=q4_lite -DSTRATA_WINDOW_MAX_T=64 -DCMAKE_HIP_ARCHITECTURES=gfx1201`) and `strata-vision-hip` inside `rocm/dev-ubuntu-24.04:7.0-complete`.
 
 ### 3. Prepare Model Weights & Packs
-Place your Qwen4-35B-A3B files under `$STRATA_HOME/models/`:
+Place your Qwen4-35B-A3B files on NVMe/SSD under `$STRATA_HOME/models/`:
 1. **Trunk GGUF (`UD-IQ4_XS`):** `$STRATA_HOME/models/trunk40-UD-IQ4_XS.gguf`
 2. **PLE / Engram GGUF (`Q8_0`):** `$STRATA_HOME/models/Qwen4-35B-A3B-engram-Q8_0.gguf_file`
 3. **Pack metadata + tokenizer (`pack/`):**
@@ -107,55 +113,32 @@ Place your Qwen4-35B-A3B files under `$STRATA_HOME/models/`:
 6. **Draft vocabulary (`draft_vocab_en.bin`):** Included with Strata (`data/draft_vocab_en.bin`).
 7. **Vision projector (optional, for `*-vision` profiles):** `$STRATA_HOME/models/mmproj-BF16.gguf`.
 
-### 4. Launch Server (Host ROCm or ROCm 7.0 Container)
+### 4. Launch Server
 ```bash
-# Default: 6x128K all-VRAM (fastest text-only: 161 c=1, 228 c=6, 4.2K tok/s @ 120.5K)
+# Default (v0.2.32): 8x32K all-VRAM bit-exact (256 c=1, 288 c=8, 6.5 GiB free VRAM)
 ./serve.sh
 
-# Best balanced + resident GPU vision: 6x256K (1.57M ctx, 16 img in 4.21s)
-PROFILE=6x256k-vision ./serve.sh
+# Fastest v0.2.32 mode (STRATA_R9700_Q4=1): 311/313 solo, 8,671 prefill, 334 tok/s @ c=8
+R9700_FAST=1 ./serve.sh
 
-# Fastest deep 256K + GPU vision: 4x256K (1.05M ctx, 2.4K tok/s @ 237.7K)
-PROFILE=4x256k-vision ./serve.sh
+# Deep 6x256K (1.57M ctx) + resident GPU vision
+PROFILE=6x256k-vision R9700_FAST=1 ./serve.sh
 
-# Max lanes & context + GPU vision: 8x256K k8v4 (2.10M total ctx, 244 tok/s @ c=8)
-PROFILE=8x256k-vision ./serve.sh
-
-# Max concurrency text-only: 8x128K int8 80K-hot (247 tok/s @ c=8)
-PROFILE=8x128k-hot80k ./serve.sh
-```
-If your host does not have ROCm 7.0 installed natively, run `serve.sh` inside the same ROCm container:
-```bash
-docker run --rm -it \
-  --device /dev/kfd --device /dev/dri \
-  --group-add video --group-add "$(getent group render | cut -d: -f3)" \
-  --ipc=host --ulimit memlock=-1:-1 --shm-size 4g \
-  -p 18041:18041 \
-  -v "$STRATA_HOME:/work" \
-  -v "$PWD:/recipe:ro" \
-  -e STRATA_HOME=/work \
-  -e PROFILE=6x256k-vision \
-  rocm/dev-ubuntu-24.04:7.0-complete /recipe/serve.sh
+# Max lanes & 2.1M context + resident GPU vision
+PROFILE=8x256k-vision R9700_FAST=1 ./serve.sh
 ```
 
 For systemd deployment, adapt [systemd/qwen4-strata-r9700.service.example](systemd/qwen4-strata-r9700.service.example).
 
 ### 5. Verify & Benchmark
 ```bash
-# Text-only 6-lane check
-python3 bench/smoke_r9700.py --url http://127.0.0.1:18041 --lanes 4,6
-
-# Vision + 6-lane check (for 6x256k-vision)
-python3 bench/smoke_r9700.py --url http://127.0.0.1:18041 --lanes 4,6 --vision
-
-# 8-lane check (for 8x256k-vision / 8x128k-hot80k)
-python3 bench/smoke_r9700.py --url http://127.0.0.1:18041 --lanes 4,6,8 --vision
+python3 bench/smoke_r9700.py --url http://127.0.0.1:18041 --lanes 4,6,8
 ```
 
 ## Related Links
-- [Niko1221/Strata](https://github.com/Niko1221/Strata)
-- [PR #9165](https://github.com/Niko1221/Strata/pull/9165) (`gfx12` Linux bit-exact `ROUTE_WIN`, `Q8_PACKED`, and 9-switch parallel batch stack)
-- [PR #9169](https://github.com/Niko1221/Strata/pull/9169) (`gfx12` Linux DFlash2 auto-defaults `--draft-cap 4 --draft-conf 0.10`)
+- [Niko1221/Strata v0.2.32](https://github.com/Niko1221/Strata/releases/tag/v0.2.32) (Engine `0.1.81`, Control `0.1.82`, `STRATA_R9700_Q4` + Hybrid Tree32)
+- [PR #9165](https://github.com/Niko1221/Strata/pull/9165) (`gfx12` Linux bit-exact `ROUTE_WIN`, `>= 22 GiB` `Q8_PACKED`, and 9-switch parallel batch stack)
+- [PR #9169](https://github.com/Niko1221/Strata/pull/9169) *(closed — superseded on R9700 by `v0.2.32`'s Hybrid Tree32 `cap=8 / conf=0.30`)*
 - Companion NVIDIA recipe: [CyberZenSec/Qwen4-35B-A3B-Strata-1x-RTX-3090](https://github.com/CyberZenSec/Qwen4-35B-A3B-Strata-1x-RTX-3090)
 
 ## License

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Launch Qwen4-35B-A3B on 1x AMD Radeon AI PRO R9700 32 GB (gfx1201) at 100% GPU experts (10,240/10,240).
 #
-# Verified presets (select via PROFILE=...):
-#   6x128k-vram    (default) 6x128K (786K)  all-VRAM int8 KV, text-only  -> 161 c=1, 228 c=6, 4.2K tok/s @ 120.5K
-#   6x256k-vision            6x256K (1.57M) int8 KV (48K hot) + GPU vis  -> 160 c=1, 225 c=6, 16 img in 4.21s
-#   4x256k-vision            4x256K (1.05M) int8 KV (96K hot) + GPU vis  -> 160 c=1, 190 c=4, 2.4K tok/s @ 237.7K
-#   8x256k-vision            8x256K (2.10M) k8v4 KV (48K hot) + GPU vis  -> 148 c=1, 244 c=8, 2.1M total slot ctx
-#   8x128k-hot80k            8x128K (1.05M) int8 KV (80K hot), text-only -> 160 c=1, 247 c=8, 3.0K tok/s @ 120.5K
+# Verified presets (select via PROFILE=...; add R9700_FAST=1 for v0.2.32 fast mode):
+#   8x32k-vram     (v0.2.32) 8x32K  (262K)  all-VRAM int8 KV, text-only  -> 311/313 c=1, 334 c=8, 8.7K prefill (R9700_FAST=1)
+#   6x128k-vram    (default) 6x128K (786K)  all-VRAM int8 KV, text-only  -> 100% GPU experts (note: v0.2.32 guard caps unstreamed 128K slots)
+#   6x256k-vision            6x256K (1.57M) int8 KV (48K hot) + GPU vis  -> 100% GPU experts, 16 img in 4.21s
+#   4x256k-vision            4x256K (1.05M) int8 KV (96K hot) + GPU vis  -> 100% GPU experts, fast deep 256K
+#   8x256k-vision            8x256K (2.10M) k8v4 KV (48K hot) + GPU vis  -> 100% GPU experts, 2.1M total slot ctx
+#   8x128k-hot80k            8x128K (1.05M) int8 KV (80K hot), text-only -> 100% GPU experts, max 128K concurrency
 set -euo pipefail
 
 STRATA_HOME="${STRATA_HOME:-$HOME/strata-qwen4-r9700}"
@@ -15,17 +16,22 @@ BIN_DIR="${BIN_DIR:-$STRATA_HOME/bin-gfx1201-w64}"
 CTRL_DIR="${CTRL_DIR:-$STRATA_HOME/src/Strata/terminal}"
 PYBIN="${PYBIN:-python3}"
 
-PROFILE="${PROFILE:-6x128k-vram}"
+PROFILE="${PROFILE:-8x32k-vram}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-18041}"
-PLE_IO="${PLE_IO:-direct}"            # direct = works on 32 GB RAM hosts; ram = optional on >=64 GB RAM
+PLE_IO="${PLE_IO:-direct}"            # direct/mmap = works on 32 GB RAM hosts; ram = optional on >=64 GB RAM
 EFFORT="${EFFORT:-off}"               # off | low | medium | high
+R9700_FAST="${R9700_FAST:-0}"         # 0 = v0.2.32 bit-exact R9700 default; 1 = opt-in STRATA_R9700_Q4=1 fast mode
 BATCH_DF2="${BATCH_DF2:-0}"           # DFlash2 on solo (c=1), off during multi-lane batching
-EXTRA_BATCH="${EXTRA_BATCH:-1}"       # 1 = 6 extra batch switches (+5-7% c=4/c=6/c=8 at 0 VRAM)
-WIN_PREFILL="${WIN_PREFILL:-1}"       # 1 = gfx12 prefill switch stack (+4.4% at 16K prefill)
+EXTRA_BATCH="${EXTRA_BATCH:-0}"       # 1 = 6 extra batch switches (useful on pre-v0.2.32 builds)
+WIN_PREFILL="${WIN_PREFILL:-0}"       # 1 = pre-v0.2.32 16K prefill switch stack (v0.2.32 R9700_FAST=1 uses hipBLASLt)
 
 # Apply preset defaults (any individual variable can still be overridden via env)
 case "$PROFILE" in
+  8x32k-vram)
+    : "${BATCH:=8}" "${MAX_CTX:=32768}" "${KV_FMT:=int8}" "${KV_RESIDENT:=0}"
+    : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=4096}" "${VISION:=0}"
+    ;;
   6x128k-vram)
     : "${BATCH:=6}" "${MAX_CTX:=131072}" "${KV_FMT:=int8}" "${KV_RESIDENT:=0}"
     : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=auto:16384}" "${VISION:=0}"
@@ -47,14 +53,16 @@ case "$PROFILE" in
     : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=auto:16384}" "${VISION:=0}"
     ;;
   *)
-    echo "Unknown PROFILE '$PROFILE'. Choose: 6x128k-vram | 6x256k-vision | 4x256k-vision | 8x256k-vision | 8x128k-hot80k" >&2
+    echo "Unknown PROFILE '$PROFILE'. Choose: 8x32k-vram | 6x128k-vram | 6x256k-vision | 4x256k-vision | 8x256k-vision | 8x128k-hot80k" >&2
     exit 1
     ;;
 esac
 
 CONV_CACHE_MIB="${CONV_CACHE_MIB:-2048}"
-DRAFT_CAP="${DRAFT_CAP:-4}"
-DRAFT_CONF="${DRAFT_CONF:-0.10}"
+# Leave DRAFT_CAP / DRAFT_CONF unset on v0.2.32 so R9700 Hybrid Tree32 (cap=8, conf=0.30) stays active!
+# On pre-v0.2.32 builds, set DRAFT_CAP=4 DRAFT_CONF=0.10.
+DRAFT_CAP="${DRAFT_CAP:-}"
+DRAFT_CONF="${DRAFT_CONF:-}"
 
 TRUNK_GGUF="${TRUNK_GGUF:-$MODELS_DIR/trunk40-UD-IQ4_XS.gguf}"
 PACK_DIR="${PACK_DIR:-$MODELS_DIR/pack}"
@@ -91,7 +99,7 @@ args = [
     "--vram-reserve-mib", "$VRAM_RESERVE_MIB",
     "--max-context", "$MAX_CTX",
     "--kv", "$KV_FMT",
-    "--prompt-cache", "6",
+    "--prompt-cache", str(batch),
     "--prompt-cache-every", "2048",
     "--prompt-cache-tail",
     "--conversation-cache-mib", "$CONV_CACHE_MIB",
@@ -100,12 +108,14 @@ args = [
     "--draft-fallback", "none",
     "--draft-tap", "block-input",
     "--spec", "8",
-    "--draft-cap", "$DRAFT_CAP",
-    "--draft-conf", "$DRAFT_CONF",
     "--suffix-draft", "3",
     "--lookup-max-t", "64",
     "--mtp-draft-vocab", "$DRAFT_VOCAB",
 ]
+if "$DRAFT_CAP":
+    args += ["--draft-cap", "$DRAFT_CAP"]
+if "$DRAFT_CONF":
+    args += ["--draft-conf", "$DRAFT_CONF"]
 if kv_res > 0:
     args += ["--kv-resident", str(kv_res)]
 if batch > 1:
@@ -113,11 +123,13 @@ if batch > 1:
 if vision:
     args += ["--vision"]
 
-# Explicit PR #9165 bit-exact gfx12 switches (work on both stock main and PR #9165)
+# Explicit PR #9165 bit-exact gfx12 switches (work on both stock v0.2.32 and PR #9165)
 env = {
     "STRATA_ROUTE_WIN": "1",
     "STRATA_Q8_PACKED": "1",
 }
+if "$R9700_FAST" == "1":
+    env["STRATA_R9700_Q4"] = "1"
 if batch > 1:
     env.update({
         "STRATA_CKPT_POOL": "1",

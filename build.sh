@@ -5,8 +5,8 @@ set -euo pipefail
 
 STRATA_HOME="${STRATA_HOME:-$HOME/strata-qwen4-r9700}"
 STRATA_REPO="${STRATA_REPO:-https://github.com/Niko1221/Strata.git}"
-STRATA_REF="${STRATA_REF:-main}"
-APPLY_GFX12_PRS="${APPLY_GFX12_PRS:-1}"   # 1 = cherry-pick PR #9165 + #9169 defaults if not yet merged
+STRATA_REF="${STRATA_REF:-v0.2.32}"
+APPLY_GFX12_PRS="${APPLY_GFX12_PRS:-1}"   # 1 = cherry-pick PR #9165 defaults if not yet merged (#9169 superseded by v0.2.32 Tree32)
 BUILD_VISION="${BUILD_VISION:-1}"         # 1 = also build strata-vision-hip (gfx1201 GPU vision)
 HIP_ARCH="${HIP_ARCH:-gfx1201}"
 ROCM_IMAGE="${ROCM_IMAGE:-rocm/dev-ubuntu-24.04:7.0-complete}"
@@ -17,7 +17,8 @@ OUT="$STRATA_HOME/bin-gfx1201-w64"
 mkdir -p "$STRATA_HOME/src" "$OUT"
 
 if [ ! -d "$SRC/.git" ]; then
-  git clone --depth 80 "$STRATA_REPO" "$SRC"
+  git clone --depth 80 --branch "$STRATA_REF" "$STRATA_REPO" "$SRC" 2>/dev/null \
+    || git clone --depth 80 "$STRATA_REPO" "$SRC"
 fi
 
 cd "$SRC"
@@ -25,15 +26,16 @@ if [[ "$STRATA_REF" == pull/* ]]; then
   git fetch origin "$STRATA_REF:pr_target" --force
   git checkout --force pr_target
 else
-  git fetch origin "$STRATA_REF" --depth 80
-  git checkout --force FETCH_HEAD
+  git fetch --depth 80 origin "refs/tags/$STRATA_REF:refs/tags/$STRATA_REF" 2>/dev/null \
+    || git fetch --depth 80 origin "$STRATA_REF"
+  git checkout --force "$STRATA_REF" 2>/dev/null || git checkout --force FETCH_HEAD
 fi
 
-if [ "$APPLY_GFX12_PRS" = "1" ] && [ "$STRATA_REF" = "main" ]; then
-  # Apply PR #9165 (gfx12 ROUTE_WIN + Q8_PACKED + parallel stack) & PR #9169 (DFlash2 cap=4/conf=0.10)
-  # cleanly if not already merged into main. serve.sh also passes all flags/env vars explicitly.
+if [ "$APPLY_GFX12_PRS" = "1" ] && [[ "$STRATA_REF" != pull/* ]]; then
+  # Apply PR #9165 (gfx12 ROUTE_WIN + >=22 GiB Q8_PACKED + parallel stack) cleanly if not yet merged.
+  # Note: PR #9169 (cap=4/conf=0.10) is superseded on R9700 by v0.2.32's Hybrid Tree32 (cap=8/conf=0.30).
   git -c user.name="builder" -c user.email="builder@localhost" checkout -B r9700-build
-  for pr in 9165 9169; do
+  for pr in 9165; do
     git fetch origin "pull/${pr}/head:pr_${pr}" --force
     if ! git merge-base --is-ancestor "pr_${pr}" HEAD 2>/dev/null; then
       echo "Applying upstream PR #${pr}..."

@@ -1,0 +1,115 @@
+{
+  "date": "2026-12-15",
+  "host": "1x AMD Radeon AI PRO R9700 32 GB (gfx1201, RDNA4, Linux x86_64, ROCm 7 bundled in 0.1.81)",
+  "model": "Qwen4-35B-A3B UD-IQ4_XS + Q8_0 SSD mmap PLE + int8 all-VRAM KV (8x32K) + DFlash2 q4sel (213 MiB)",
+  "strata_release": "v0.2.32",
+  "strata_engine": "0.1.81 (strata-q4-lite-0.1.81-linux-x86_64-hip-rx9070.tar.gz)",
+  "strata_control": "0.1.82",
+  "runs": [
+    {
+      "label": "v0232-r9700-exact-default",
+      "env": { "STRATA_BATCH_DF2": "0" },
+      "notes": "Default STRATA_R9700_Q4 exact mode + Hybrid Tree32 (cap=8, conf=0.30) + Q4_0 draft head (44.5 MiB); 4.7K prefill was cold mmap",
+      "batch": 8,
+      "max_context": 32768,
+      "resident_experts": "10240/10240",
+      "vram_free_mib": 6482,
+      "solo": {
+        "code": { "tok": 256, "dec_tps": 253.6, "wall_tps": 138.0, "draft_acc": 211, "draft_n": 295 },
+        "json": { "tok": 256, "dec_tps": 244.8, "wall_tps": 143.9, "draft_acc": 206, "draft_n": 343 },
+        "prose": { "tok": 256, "dec_tps": 128.4, "wall_tps": 117.7, "draft_acc": 165, "draft_n": 551 }
+      },
+      "prefill": {
+        "4k": { "prompt_tok": 4735, "prompt_tps": 2850.3, "prompt_ms": 1661.2, "dec_tps": 185.3 },
+        "16k": { "prompt_tok": 19296, "prompt_tps": 4805.5, "prompt_ms": 4015.4, "dec_tps": 173.4 }
+      },
+      "multi": {
+        "c4": { "total_tok": 800, "wall_s": 4.01, "agg_tps": 199.5, "per_lane_tps": 49.9 },
+        "c6": { "total_tok": 1200, "wall_s": 4.95, "agg_tps": 242.4, "per_lane_tps": 40.4 },
+        "c8": { "total_tok": 1600, "wall_s": 5.64, "agg_tps": 283.7, "per_lane_tps": 35.5 }
+      },
+      "tool_call": true
+    },
+    {
+      "label": "v0232-r9700-fast",
+      "env": { "STRATA_BATCH_DF2": "0", "STRATA_R9700_Q4": "1" },
+      "notes": "Opt-in STRATA_R9700_Q4=1 fast mode (hipBLASLt tuning 171 rows + Hybrid Tree32)",
+      "batch": 8,
+      "max_context": 32768,
+      "resident_experts": "10240/10240",
+      "vram_free_mib": 6544,
+      "solo": {
+        "code": { "tok": 256, "dec_tps": 311.1, "wall_tps": 268.5, "draft_acc": 211, "draft_n": 297 },
+        "json": { "tok": 256, "dec_tps": 313.2, "wall_tps": 278.8, "draft_acc": 208, "draft_n": 321 },
+        "prose": { "tok": 256, "dec_tps": 159.8, "wall_tps": 145.8, "draft_acc": 165, "draft_n": 504 }
+      },
+      "prefill": {
+        "4k": { "prompt_tok": 4735, "prompt_tps": 7339.9, "prompt_ms": 645.1, "dec_tps": 161.4 },
+        "16k": { "prompt_tok": 19296, "prompt_tps": 8671.2, "prompt_ms": 2225.3, "dec_tps": 161.1 }
+      },
+      "multi": {
+        "c4": { "total_tok": 800, "wall_s": 3.3, "agg_tps": 242.2, "per_lane_tps": 60.6 },
+        "c6": { "total_tok": 1200, "wall_s": 4.04, "agg_tps": 297.2, "per_lane_tps": 49.5 },
+        "c8": { "total_tok": 1600, "wall_s": 4.79, "agg_tps": 334.0, "per_lane_tps": 41.8 }
+      },
+      "tool_call": true
+    },
+    {
+      "label": "v0232-r9700-exact-plus-pr9165",
+      "env": {
+        "STRATA_BATCH_DF2": "0",
+        "STRATA_ROUTE_WIN": "1",
+        "STRATA_Q8_PACKED": "1",
+        "STRATA_CKPT_POOL": "1",
+        "STRATA_CKPT_POOL_READY": "4",
+        "STRATA_SLOT_CKPT_MOVE": "1",
+        "STRATA_SLOT_COPY_DIRECT": "1",
+        "STRATA_SLOT_COPY_BATCHSYNC": "1",
+        "STRATA_BATCH_GDN_GROUPS": "1",
+        "STRATA_BATCH_ATTN_ROWS": "1",
+        "STRATA_BATCH_SELF_COMMIT": "1",
+        "STRATA_QSA_SLOTS": "1"
+      },
+      "notes": "PR #9165 switches stacked on v0.2.32 exact default (flips STRATA_BATCH_ATTN_ROWS on; Q8_PACKED +510 MiB gated >=22 GiB)",
+      "batch": 8,
+      "max_context": 32768,
+      "resident_experts": "10240/10240",
+      "vram_free_mib": 5902,
+      "solo": {
+        "code": { "tok": 256, "dec_tps": 256.3, "wall_tps": 190.4, "draft_acc": 211, "draft_n": 295 },
+        "json": { "tok": 256, "dec_tps": 248.0, "wall_tps": 195.4, "draft_acc": 206, "draft_n": 338 },
+        "prose": { "tok": 256, "dec_tps": 128.5, "wall_tps": 118.2, "draft_acc": 165, "draft_n": 569 }
+      },
+      "prefill": {
+        "4k": { "prompt_tok": 4735, "prompt_tps": 3646.2, "prompt_ms": 1298.6, "dec_tps": 160.8 },
+        "16k": { "prompt_tok": 19296, "prompt_tps": 4829.3, "prompt_ms": 3995.6, "dec_tps": 209.2 }
+      },
+      "multi": {
+        "c4": { "total_tok": 800, "wall_s": 3.99, "agg_tps": 200.6, "per_lane_tps": 50.2 },
+        "c6": { "total_tok": 1200, "wall_s": 4.79, "agg_tps": 250.7, "per_lane_tps": 41.8 },
+        "c8": { "total_tok": 1600, "wall_s": 5.55, "agg_tps": 288.1, "per_lane_tps": 36.0 }
+      },
+      "tool_call": true
+    },
+    {
+      "label": "v0232-r9700-exact-cap4-conf010",
+      "env": { "STRATA_BATCH_DF2": "0" },
+      "extra_args": ["--draft-cap", "4", "--draft-conf", "0.10"],
+      "notes": "PR #9169 check: forcing cap=4 disables Hybrid Tree32 and drops to UBTree T<=4 (-12% on code/JSON); PR #9169 closed as superseded on R9700",
+      "batch": 8,
+      "max_context": 32768,
+      "resident_experts": "10240/10240",
+      "vram_free_mib": 6490,
+      "solo": {
+        "code": { "tok": 256, "dec_tps": 224.9, "wall_tps": 169.1, "draft_acc": 185, "draft_n": 210 },
+        "json": { "tok": 256, "dec_tps": 218.5, "wall_tps": 174.2, "draft_acc": 181, "draft_n": 221 },
+        "prose": { "tok": 256, "dec_tps": 138.9, "wall_tps": 122.2, "draft_acc": 148, "draft_n": 321 }
+      },
+      "prefill": {
+        "4k": { "prompt_tok": 4735, "prompt_tps": 3754.1, "prompt_ms": 1261.3, "dec_tps": 201.1 },
+        "16k": { "prompt_tok": 19296, "prompt_tps": 4851.4, "prompt_ms": 3977.4, "dec_tps": 147.4 }
+      },
+      "tool_call": true
+    }
+  ]
+}
