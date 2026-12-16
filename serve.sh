@@ -2,7 +2,7 @@
 # Launch Qwen4-35B-A3B on 1x AMD Radeon AI PRO R9700 32 GB (gfx1201) at 100% GPU experts (10,240/10,240).
 #
 # Verified presets (select via PROFILE=...; add R9700_FAST=1 for v0.2.32 fast mode):
-#   8x32k-vram     (v0.2.32) 8x32K  (262K)  all-VRAM int8 KV, text-only  -> 311/313 c=1, 334 c=8, 8.7K prefill (R9700_FAST=1)
+#   8x32k-vram     (v0.2.32) 8x32K  (262K)  all-VRAM int8 KV, text-only  -> 311/313 c=1, 366 c=8, 8.7K prefill (R9700_FAST=1; +36% c=2 w/ BATCH_DF2=1)
 #   6x128k-vram    (default) 6x128K (786K)  all-VRAM int8 KV, text-only  -> 100% GPU experts (note: v0.2.32 guard caps unstreamed 128K slots)
 #   6x256k-vision            6x256K (1.57M) int8 KV (48K hot) + GPU vis  -> 100% GPU experts, 16 img in 4.21s
 #   4x256k-vision            4x256K (1.05M) int8 KV (96K hot) + GPU vis  -> 100% GPU experts, fast deep 256K
@@ -22,8 +22,13 @@ PORT="${PORT:-18041}"
 PLE_IO="${PLE_IO:-direct}"            # direct/mmap = works on 32 GB RAM hosts; ram = optional on >=64 GB RAM
 EFFORT="${EFFORT:-off}"               # off | low | medium | high
 R9700_FAST="${R9700_FAST:-0}"         # 0 = v0.2.32 bit-exact R9700 default; 1 = opt-in STRATA_R9700_Q4=1 fast mode
-BATCH_DF2="${BATCH_DF2:-0}"           # DFlash2 on solo (c=1), off during multi-lane batching
-EXTRA_BATCH="${EXTRA_BATCH:-0}"       # 1 = 6 extra batch switches (useful on pre-v0.2.32 builds)
+BATCH_DF2="${BATCH_DF2:-0}"           # 0 = peak c=1 & c=8 (366 tok/s); 1 = fixed-width MAXX=3 (+36% c=2, +8% c=4, +7% c=6) w/ backoff >6
+BATCH_WIDE_DF2="${BATCH_WIDE_DF2:-1}"
+BATCH_DF2_CONF="${BATCH_DF2_CONF:-0}" # 0 = fixed draft width (0 graph evictions)
+BATCH_DF2_MAXX="${BATCH_DF2_MAXX:-3}" # 3 drafts/slot/window (54-61% BDONE acceptance on R9700)
+BATCH_SUFFIX="${BATCH_SUFFIX:-0}"
+DF2_MAX_ACTIVE="${DF2_MAX_ACTIVE:-6}" # Auto-backoff above 6 active slots so c=8 keeps full ~366 tok/s undrafted speed
+EXTRA_BATCH="${EXTRA_BATCH:-1}"       # 1 = PR #9165 + parallel batch overlap switches (lifts R9700_FAST=1 c=8 to 366.3 tok/s)
 WIN_PREFILL="${WIN_PREFILL:-0}"       # 1 = pre-v0.2.32 16K prefill switch stack (v0.2.32 R9700_FAST=1 uses hipBLASLt)
 
 # Apply preset defaults (any individual variable can still be overridden via env)
@@ -143,6 +148,15 @@ if batch > 1:
         "STRATA_QSA_SLOTS": "1",
         "STRATA_BATCH_DF2": "$BATCH_DF2",
     })
+    if "$BATCH_DF2" != "0":
+        env.update({
+            "STRATA_BATCH_WIDE_DF2": "$BATCH_WIDE_DF2",
+            "STRATA_BATCH_DF2_CONF": "$BATCH_DF2_CONF",
+            "STRATA_BATCH_DF2_MAXX": "$BATCH_DF2_MAXX",
+            "STRATA_BATCH_SUFFIX": "$BATCH_SUFFIX",
+        })
+        if int("$DF2_MAX_ACTIVE") > 0:
+            env["STRATA_DF2_MAX_ACTIVE_SLOTS"] = "$DF2_MAX_ACTIVE"
     if extra_batch:
         env.update({
             "STRATA_BATCH_ASYNC_COMMIT": "1",
@@ -151,6 +165,8 @@ if batch > 1:
             "STRATA_BATCH_SIDE_MIXER": "1",
             "STRATA_BATCH_CONCURRENT_READ": "1",
             "STRATA_BATCH_SLOT_RUNS": "1",
+            "STRATA_BATCH_SLOT_RUNS_MAX_ACTIVE": str(batch),
+            "STRATA_BATCH_MTP_DECODE_OVERLAP": "1",
         })
 if kv_res > 0:
     env.update({

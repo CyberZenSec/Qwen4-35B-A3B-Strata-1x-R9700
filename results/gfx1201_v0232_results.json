@@ -110,6 +110,52 @@
         "16k": { "prompt_tok": 19296, "prompt_tps": 4851.4, "prompt_ms": 3977.4, "dec_tps": 147.4 }
       },
       "tool_call": true
+    },
+    {
+      "label": "v0232-r9700-fast-plus-pr9165-batch-df2-ab",
+      "notes": "400 out tok/stream, temp=0.7 code prompts, 8x32K all-VRAM, 10240/10240 GPU experts, 0 graph evictions; compares BATCH_DF2=0 vs fixed-width MAXX=3 and MAXX=4",
+      "batch": 8,
+      "max_context": 32768,
+      "resident_experts": "10240/10240",
+      "graph_evictions": 0,
+      "arms": {
+        "fast_pr9165_bdf2_off": {
+          "free_start_mib": 5732,
+          "short": {
+            "c1": { "agg": 185.6, "stream": 185.1, "wall": 175.2, "ttft_ms": 125, "bdone_acc": 289, "bdone_off": 742 },
+            "c2": { "agg": 148.5, "stream": 75.5, "wall": 147.2, "ttft_ms": 134 },
+            "c4": { "agg": 252.4, "stream": 65.1, "wall": 249.0, "ttft_ms": 262 },
+            "c6": { "agg": 285.1, "stream": 49.0, "wall": 282.4, "ttft_ms": 303 },
+            "c8": { "agg": 366.3, "stream": 47.6, "wall": 362.9, "ttft_ms": 373 }
+          }
+        },
+        "fast_pr9165_fixed_maxx3": {
+          "free_start_mib": 4388,
+          "short": {
+            "c1": { "agg": 161.5, "stream": 161.1, "wall": 154.3, "ttft_ms": 116, "bdone_acc": 268, "bdone_off": 811 },
+            "c2": { "agg": 201.5, "stream": 111.9, "wall": 199.1, "ttft_ms": 138, "bdone_acc": 309, "bdone_off": 571 },
+            "c4": { "agg": 271.9, "stream": 77.2, "wall": 269.4, "ttft_ms": 236, "bdone_acc": 857, "bdone_off": 1401 },
+            "c6": { "agg": 304.9, "stream": 54.0, "wall": 301.5, "ttft_ms": 344, "bdone_acc": 1508, "bdone_off": 2637 },
+            "c8": { "agg": 295.5, "stream": 41.0, "wall": 293.3, "ttft_ms": 520, "bdone_acc": 1956, "bdone_off": 3691 }
+          },
+          "cached_15_5k": {
+            "c1": { "agg": 118.3, "stream": 117.9, "wall": 88.4, "ttft_ms": 787, "bdone_acc": 146, "bdone_off": 675 },
+            "c2": { "agg": 165.9, "stream": 109.3, "wall": 163.2, "ttft_ms": 483, "bdone_acc": 318, "bdone_off": 444 },
+            "c4": { "agg": 171.5, "stream": 65.4, "wall": 169.6, "ttft_ms": 1296, "bdone_acc": 556, "bdone_off": 840 },
+            "c6": { "agg": 187.8, "stream": 45.0, "wall": 178.9, "ttft_ms": 2358, "bdone_acc": 1051, "bdone_off": 1549 },
+            "c8": { "agg": 163.4, "stream": 30.3, "wall": 157.0, "ttft_ms": 3249, "bdone_acc": 1232, "bdone_off": 3038 }
+          }
+        },
+        "fast_pr9165_fixed_maxx4": {
+          "free_start_mib": 4388,
+          "short": {
+            "c1": { "agg": 161.4, "stream": 161.0, "wall": 153.8, "ttft_ms": 121, "bdone_acc": 268, "bdone_off": 814 },
+            "c2": { "agg": 185.5, "stream": 106.3, "wall": 183.4, "ttft_ms": 278, "bdone_acc": 306, "bdone_off": 679 },
+            "c6": { "agg": 307.2, "stream": 55.0, "wall": 303.6, "ttft_ms": 360, "bdone_acc": 1608, "bdone_off": 3113 },
+            "c8": { "agg": 279.5, "stream": 37.2, "wall": 277.5, "ttft_ms": 439, "bdone_acc": 2083, "bdone_off": 4408 }
+          }
+        }
+      }
     }
   ]
 }

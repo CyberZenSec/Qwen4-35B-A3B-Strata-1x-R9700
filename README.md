@@ -1,10 +1,13 @@
-# Qwen4-35B-A3B on 1× AMD Radeon AI PRO R9700 32 GB — Up to `313 tok/s` Solo · `8,671 tok/s` Prefill · `334 tok/s` @ `c=8` (Strata `v0.2.32` HIP `gfx1201` + PR `#9165`)
+# Qwen4-35B-A3B on 1× AMD Radeon AI PRO R9700 32 GB — Up to `313 tok/s` Solo · `8,671 tok/s` Prefill · `366 tok/s` @ `c=8` (Strata `v0.2.32` HIP `gfx1201` + PR `#9165`)
 
-Reproducible recipe for serving **Qwen4-35B-A3B (`UD-IQ4_XS`)** on a **single AMD Radeon AI PRO R9700 32 GB (`gfx1201`, RDNA4, Linux ROCm HIP)** while keeping **100% of MoE experts (`10,240 / 10,240`) resident in VRAM** with zero evictions — updated for **[Strata v0.2.32](https://github.com/Niko1221/Strata/releases/tag/v0.2.32)** (`0.1.81` HIP `rx9070` with native `STRATA_R9700_Q4` kernels & Hybrid Tree32 DFlash2).
+![AMD Radeon AI PRO R9700 32 GB — Qwen4-35B-A3B 366.3 tok/s @ c=8](assets/r9700-366tps-twitter.png)
+
+Reproducible recipe for serving **Qwen4-35B-A3B (`UD-IQ4_XS`)** on a **single AMD Radeon AI PRO R9700 32 GB (`gfx1201`, RDNA4, Linux ROCm HIP)** while keeping **100% of MoE experts (`10,240 / 10,240`) resident in VRAM** with zero evictions — updated for **[Strata v0.2.32](https://github.com/Niko1221/Strata/releases/tag/v0.2.32)** (`0.1.81` HIP `rx9070` with native `STRATA_R9700_Q4` kernels, Hybrid Tree32 DFlash2, PR `#9165` parallel stack, and fixed-width batch DFlash2 `MAXX=3` + `MAX_ACTIVE=6`).
 
 > **Huge jump in Strata `v0.2.32` (`0.1.81` HIP `rx9070`):**  
-> Upstream merged `owner/r9700-1213` (`STRATA_R9700_Q4`), roughly **doubling** R9700 decode & prefill on `UD-IQ4_XS` compared to `v0.1.78` (`149 → 254–313 tok/s` solo, `4,216 → 8,671 tok/s` 19K prefill, `228 → 334 tok/s` multi-lane).
-> - **[PR #9165](https://github.com/Niko1221/Strata/pull/9165)** (`ROUTE_WIN` + `>= 22 GiB` VRAM-gated `Q8_PACKED` + 9-switch parallel stack) still stacks a clean **`+1.1%` to `+3.4%`** exact gain on top of `v0.2.32` exact defaults.
+> Upstream merged `owner/r9700-1213` (`STRATA_R9700_Q4`), roughly **doubling** R9700 decode & prefill on `UD-IQ4_XS` compared to `v0.1.78` (`149 → 254–313 tok/s` solo, `4,216 → 8,671 tok/s` 19K prefill, `228 → 366.3 tok/s` @ `c=8` with PR `#9165` parallel switches).
+> - **[PR #9165](https://github.com/Niko1221/Strata/pull/9165)** (`ROUTE_WIN` + `>= 22 GiB` VRAM-gated `Q8_PACKED` + parallel batch stack) adds **`+1.1%` to `+3.4%`** on bit-exact defaults and pushes `STRATA_R9700_Q4=1` `c=8` from `334.0 → 366.3 tok/s` (`+9.7%`).
+> - **Fixed-width Batch DFlash2 (`BATCH_DF2=1 CONF=0 MAXX=3 SUFFIX=0 DF2_MAX_ACTIVE=6`):** Lifts `c=2` by **`+35.7%`** (`148.5 → 201.5 tok/s`, **`+48.2%` per stream**: `75.5 → 111.9 tok/s`), `c=4` by **`+7.7%`** (`252.4 → 271.9`), and `c=6` by **`+6.9%`** (`285.1 → 304.9`) with `0` graph evictions, while backing off cleanly above 6 active slots so `c=8` keeps **`366.3 tok/s`**.
 > - **[PR #9169](https://github.com/Niko1221/Strata/pull/9169)** (`--draft-cap 4 --draft-conf 0.10`) was **closed as superseded on R9700**: `v0.2.32`'s R9700 Hybrid Tree32 (`cap=8, conf=0.30`) beats `cap=4 / conf=0.10` by `+12–13%` on code/JSON (`253.6/244.8` vs `224.9/218.5`) — do **not** pass `--draft-cap 4` on `v0.2.32`!
 
 ## Verified Results — Strata `v0.2.32` (`0.1.81` HIP `rx9070`, `1× R9700 32 GB`)
@@ -14,7 +17,9 @@ Quants: **`UD-IQ4_XS`** (`10,240/10,240` GPU experts) · **`Q8_0`** Engram/PLE (
 
 | Arm (`UD-IQ4_XS`, `8 × 32K` All-VRAM, `10,240/10,240` Experts) | Free VRAM | Solo Code / JSON / Prose | 4.7K / 19.3K Prefill | `c=4` Agg | `c=6` Agg | `c=8` Agg | Tool Call |
 |---|---:|---|---:|---:|---:|---:|:---:|
-| **`v0.2.32` Fast (`STRATA_R9700_Q4=1`)** *(hipBLASLt + Tree32)* | **`6,544 MiB`** | **`311.1` / `313.2` / `159.8`** | **`7,340 / 8,671`** | **`242.2`** (`60.6/l`) | **`297.2`** (`49.5/l`) | **`334.0`** (`41.8/l`) | **PASS** |
+| **`v0.2.32` Fast (`STRATA_R9700_Q4=1`) + PR `#9165`** *(peak `c=8`, `BATCH_DF2=0`)* | **`5,732 MiB`** | **`311.1` / `313.2`** *(greedy)* | **`7,340 / 8,671`** | `252.4` (`65.1/l`) | `285.1` (`49.0/l`) | **`366.3`** (`47.6/l`) | **PASS** |
+| **`v0.2.32` Fast + `#9165` + Fixed `MAXX=3`** *(best `c=2..6`, `0` evictions)* | **`4,388 MiB`** | `c=2`: **`201.5`** (`111.9/l`, **`+35.7%`**) | **`7,340 / 8,671`** | **`271.9`** (`77.2/l`) | **`304.9`** (`54.0/l`) | `295.5` *(use `MAX_ACTIVE=6`)* | **PASS** |
+| **`v0.2.32` Fast (`STRATA_R9700_Q4=1`)** *(stock hipBLASLt + Tree32)* | **`6,544 MiB`** | **`311.1` / `313.2` / `159.8`** | **`7,340 / 8,671`** | `242.2` (`60.6/l`) | `297.2` (`49.5/l`) | `334.0` (`41.8/l`) | **PASS** |
 | **`v0.2.32` Exact + PR `#9165`** *(bit-exact, `ATTN_ROWS=on`)* | `5,902 MiB` | **`256.3` / `248.0`** / `128.5` | `3,646 / 4,829` | `200.6` (`50.2/l`) | **`250.7`** (`41.8/l`) | **`288.1`** (`36.0/l`) | **PASS** |
 | **`v0.2.32` Exact (stock default)** *(bit-exact, Tree32 `cap=8`)* | `6,482 MiB` | `253.6` / `244.8` / `128.4` | `2,850* / 4,806` | `199.5` (`49.9/l`) | `242.4` (`40.4/l`) | `283.7` (`35.5/l`) | **PASS** |
 | `v0.2.32` Exact + `--draft-cap 4 --draft-conf 0.10` *(old `#9169`)* | `6,490 MiB` | `224.9` / `218.5` / `138.9` | `3,754 / 4,851` | — | — | — | **PASS** |
@@ -118,8 +123,11 @@ Place your Qwen4-35B-A3B files on NVMe/SSD under `$STRATA_HOME/models/`:
 # Default (v0.2.32): 8x32K all-VRAM bit-exact (256 c=1, 288 c=8, 6.5 GiB free VRAM)
 ./serve.sh
 
-# Fastest v0.2.32 mode (STRATA_R9700_Q4=1): 311/313 solo, 8,671 prefill, 334 tok/s @ c=8
+# Fastest v0.2.32 c=8 mode (STRATA_R9700_Q4=1 + PR #9165): 311/313 solo, 8,671 prefill, 366.3 tok/s @ c=8
 R9700_FAST=1 ./serve.sh
+
+# Best c=2..6 interactive mode (+35.7% @ c=2, 271.9 @ c=4, 304.9 @ c=6, auto-backoff >6 for ~366 @ c=8)
+R9700_FAST=1 BATCH_DF2=1 DF2_MAX_ACTIVE=6 ./serve.sh
 
 # Deep 6x256K (1.57M ctx) + resident GPU vision
 PROFILE=6x256k-vision R9700_FAST=1 ./serve.sh
