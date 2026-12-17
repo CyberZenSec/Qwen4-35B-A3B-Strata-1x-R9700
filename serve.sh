@@ -21,7 +21,8 @@ HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-18041}"
 PLE_IO="${PLE_IO:-direct}"            # direct/mmap = works on 32 GB RAM hosts; ram = optional on >=64 GB RAM
 EFFORT="${EFFORT:-off}"               # off | low | medium | high
-R9700_FAST="${R9700_FAST:-0}"         # 0 = v0.2.32 bit-exact R9700 default; 1 = opt-in STRATA_R9700_Q4=1 fast mode
+R9700_FAST="${R9700_FAST:-0}"         # 0 = v0.2.32/v0.2.33 bit-exact R9700 default; 1 = opt-in STRATA_R9700_Q4=1 fast mode
+R9700_SAFE_PREFILL="${R9700_SAFE_PREFILL:-1}" # 1 = apply upstream #10026/#10027 workarounds (PF_W16_BF16=0, PF_PA_Q8=0, SELECT_WMMA=0) when R9700_FAST=1
 BATCH_DF2="${BATCH_DF2:-0}"           # 0 = peak c=1 & c=8 (366 tok/s); 1 = fixed-width MAXX=3 (+36% c=2, +8% c=4, +7% c=6) w/ backoff >6
 BATCH_WIDE_DF2="${BATCH_WIDE_DF2:-1}"
 BATCH_DF2_CONF="${BATCH_DF2_CONF:-0}" # 0 = fixed draft width (0 graph evictions)
@@ -135,6 +136,14 @@ env = {
 }
 if "$R9700_FAST" == "1":
     env["STRATA_R9700_Q4"] = "1"
+    if "$R9700_SAFE_PREFILL" == "1":
+        # Mitigate upstream Niko1221/Strata#10026 (silent BF16-as-FP16 fallback when w16_ misses
+        # under --batch 8) and #10027 (GCVM_L2_PROTECTION_FAULT at token 28,672 under --kv-resident).
+        env.update({
+            "STRATA_R9700_Q4_PF_W16_BF16": "0",
+            "STRATA_R9700_Q4_PF_PA_Q8": "0",
+            "STRATA_SELECT_WMMA": "0",
+        })
 if batch > 1:
     env.update({
         "STRATA_CKPT_POOL": "1",
@@ -186,7 +195,7 @@ if win_prefill:
         "STRATA_PF_R16": "1",
         "STRATA_PF_FUSE_INJECT": "1",
         "STRATA_HIP_WMMA": "1",
-        "STRATA_SELECT_WMMA": "1",
+        "STRATA_SELECT_WMMA": "0" if kv_res > 0 else "1",
         "STRATA_SELECT_ALT_MIN_TOKENS": "0",
     })
 

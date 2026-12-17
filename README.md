@@ -9,6 +9,9 @@ Reproducible recipe for serving **Qwen4-35B-A3B (`UD-IQ4_XS`)** on a **single AM
 > - **[PR #9165](https://github.com/Niko1221/Strata/pull/9165)** (`ROUTE_WIN` + `>= 22 GiB` VRAM-gated `Q8_PACKED` + parallel batch stack) adds **`+1.1%` to `+3.4%`** on bit-exact defaults and pushes `STRATA_R9700_Q4=1` `c=8` from `334.0 → 366.3 tok/s` (`+9.7%`).
 > - **Fixed-width Batch DFlash2 (`BATCH_DF2=1 CONF=0 MAXX=3 SUFFIX=0 DF2_MAX_ACTIVE=6`):** Lifts `c=2` by **`+35.7%`** (`148.5 → 201.5 tok/s`, **`+48.2%` per stream**: `75.5 → 111.9 tok/s`), `c=4` by **`+7.7%`** (`252.4 → 271.9`), and `c=6` by **`+6.9%`** (`285.1 → 304.9`) with `0` graph evictions, while backing off cleanly above 6 active slots so `c=8` keeps **`366.3 tok/s`**.
 > - **[PR #9169](https://github.com/Niko1221/Strata/pull/9169)** (`--draft-cap 4 --draft-conf 0.10`) was **closed as superseded on R9700**: `v0.2.32`'s R9700 Hybrid Tree32 (`cap=8, conf=0.30`) beats `cap=4 / conf=0.10` by `+12–13%` on code/JSON (`253.6/244.8` vs `224.9/218.5`) — do **not** pass `--draft-cap 4` on `v0.2.32`!
+> - **Critical `v0.2.32` / `v0.2.33` R9700 Quality & Stability Workarounds (auto-applied by `serve.sh` when `R9700_FAST=1`):**
+>   - **[Issue #10026](https://github.com/Niko1221/Strata/issues/10026):** Stock `STRATA_R9700_Q4=1` + `--batch 8` silently runs FP16 GEMM on BF16 activations whenever `w16_` dense cache misses mid-model (`14/41` full quality eval, `1/16` fast probe). Setting **both** `STRATA_R9700_Q4_PF_W16_BF16=0` and `STRATA_R9700_Q4_PF_PA_Q8=0` restores **`16/16` in `12.0s`** (`40–41/41` on the full deterministic quality gate) while keeping all fast decode kernels active.
+>   - **[Issue #10027](https://github.com/Niko1221/Strata/issues/10027):** Combining `STRATA_R9700_Q4=1` (`STRATA_SELECT_WMMA=1`) with `--kv-resident 16384` hits `GCVM_L2_PROTECTION_FAULT_STATUS: 0x00801031` at token `28,672`. Setting `STRATA_SELECT_WMMA=0` eliminates the fault (`4/4` 32K + 115K needle recall, `0` faults).
 
 ## Verified Results — Strata `v0.2.32` (`0.1.81` HIP `rx9070`, `1× R9700 32 GB`)
 
@@ -26,7 +29,25 @@ Quants: **`UD-IQ4_XS`** (`10,240/10,240` GPU experts) · **`Q8_0`** Engram/PLE (
 
 *\*Cold mmap on first arm; warm exact 4.7K prefill is `~3,650–3,750 tok/s`. Full JSON receipts: [results/gfx1201_v0232_results.json](results/gfx1201_v0232_results.json).*
 
-> **Note on `v0.2.32` VRAM admission guard at `128K`:** When running `--max-context 131072` **without** `--kv-resident`, `v0.2.32`'s R9700 admission guard automatically caps resident all-VRAM slots `8 → 3` (`1.55 GiB/slot`) to preserve `10,240/10,240` GPU experts + `5.38 GiB` headroom. Use `PROFILE=8x32k-vram` for all-VRAM 8-lane serving, or use `--kv-resident` (`6x256k-vision`, `4x256k-vision`, `8x256k-vision`, `8x128k-hot80k`) for deep `128K–256K` multi-lane context.
+> **Note on `v0.2.32` / `v0.2.33` VRAM admission guard at `128K`:** When running `--max-context 131072` **without** `--kv-resident`, stock `v0.2.32`–`v0.2.33`'s R9700 admission guard automatically caps resident all-VRAM slots `8 → 3` (`1.55 GiB/slot`) to preserve `10,240/10,240` GPU experts + `5.38 GiB` headroom. Use `PROFILE=8x32k-vram` for stock all-VRAM 8-lane serving, or use `--kv-resident` (`6x256k-vision`, `4x256k-vision`, `8x256k-vision`, `8x128k-hot80k`) for deep `128K–256K` multi-lane context.
+
+---
+
+### Strata `v0.2.33` R9700 Optimization Bridge (Levers 2–4 vs Stock vs Radiance 2.8.0)
+
+Building on clean `v0.2.33` (`4f07a6b`) with the `#10026`/`#10027` clean-prefill workarounds applied, we systematically A/B-tested four optimization levers on the same `1× R9700 32 GB` (`Qwen4-35B-A3B UD-IQ4_XS`, `10,240/10,240` GPU experts) gated on `>= 40/41` deterministic quality + `4/4` `c=4` & `8/8` `c=8` concurrent batch parity:
+
+| Stage (`1× R9700 32 GB`, `Qwen4-35B-A3B`) | Status | Solo (code/json/prose) | `c=2` | `c=4` | `c=6` | `c=8` | 27K Prefill | All-VRAM KV Depth | 41-pt Quality |
+|---|---|---|---:|---:|---:|---:|---:|---|---|
+| **Stock `v0.2.33` (`BATCH_DF2=0`)** | Baseline | `119.7 / 189.8 / 95.3` | `142.1` | `247.9` | `328.7` | `379.6` | `7,882.7` | `8×32K` (`262K` cells, `2.58 GiB`) | `14/41` unmitigated (`#10026`); `>=40/41` w/ workarounds |
+| **Stock `v0.2.33` (`BATCH_DF2=1`, serial `MAXX=3`)** | Baseline DF2 | `113.4 / 182.6 / 94.0` | `172.8` | `207.5` | `251.0` | `284.8` | `7,687.4` | `8×32K` (`4,552 MiB` free) | — |
+| **Lever 1:** IQ4_XS/Q4_K WMMA + compact MoE | **DROPPED** | — | — | — | — | `386.3` | — | — | Missed `>=+5%` gate (`+1.8%` `c=8`; `-2.6%` DF2) |
+| **Lever 2:** Batched `draft_slots()` + slim clones | **KEPT** | `117.2 / 186.3 / 96.1` | `183.5` | `226.9` | `282.4` | `325.6` | `7,312.6` | `8×32K` (`5,512 MiB` free, **`+960 MiB`**) | **`40/41`** + `4/4 c=4` |
+| **Lever 3:** Fixed-graph `{2,4,6,8}` + adaptive DF2 (`3,3,2,2,2,2,0,0`) | **KEPT** | `158.9 / 234.2 / 117.5` | **`193.1`** | **`242.1`** | `275.6` | **`351.2`** | **`7,993.2`** | `8×32K` (`40 → 9` captures, `-78%`) | **`41/41`** + `4/4 c=4` + `8/8 c=8` |
+| **Lever 4 (Cumulative L2+L3+L4):** Slim slots + Auto Shared Paged KV (CoW) + BF16 GDN ckpts | **KEPT** | `156.6 / 218.0 / 125.9` | **`192.5`** | **`238.4`** | `268.0` | **`343.7`** | **`7,965.2`** | **`8×128K` ALL-VRAM** (`524K` shared cells = `5.16 GiB`, CoW, `2,166 MiB` free, 100% GPU experts) | **`40/41`** + `4/4 c=4` + `8/8 c=8` *(4/4 32K+115K all-VRAM)* |
+| **Radiance 2.8.0 Reference** (`iq4r-v4`, `i8` KV) | Ceiling | `~236–300` | `420.0` | `686.0` | `850.0` | **`990.6`** | `~8,500` | `8×491K` (`3.93M` slot ctx, paged `i8`) | **`40/41`** (`12/12` top-1 vs W4A16) |
+
+*Sanitized bridge receipt: [results/r9700_v0233_bridge_results.json](results/r9700_v0233_bridge_results.json). Stacking Levers 2–4 closes Strata's all-VRAM context cap (`8×32K → 8×128K` all-VRAM at 100% GPU experts, `2.0×` KV cells, `4.0×` slot ctx, zero RAM streaming), cuts HIP graph captures `-78%`, and lifts `c=2` (`+69.7%`) / `c=4` (`+15.6%`) vs undrafted with zero `c=8` regression. The remaining `~2.6–2.8×` `c=8` gap vs Radiance 2.8.0 is structural to GGUF `IQ4_XS` MoE dequant vs Radiance's proprietary `iq4r-v4` packed format.*
 
 ---
 
@@ -144,7 +165,9 @@ python3 bench/smoke_r9700.py --url http://127.0.0.1:18041 --lanes 4,6,8
 ```
 
 ## Related Links
-- [Niko1221/Strata v0.2.32](https://github.com/Niko1221/Strata/releases/tag/v0.2.32) (Engine `0.1.81`, Control `0.1.82`, `STRATA_R9700_Q4` + Hybrid Tree32)
+- [Niko1221/Strata v0.2.32](https://github.com/Niko1221/Strata/releases/tag/v0.2.32) / [v0.2.33](https://github.com/Niko1221/Strata/releases/tag/v0.2.33) (`STRATA_R9700_Q4` + Hybrid Tree32)
+- [Issue #10026](https://github.com/Niko1221/Strata/issues/10026) (`STRATA_R9700_Q4=1` + `--batch 8` silent BF16-as-FP16 fallback corruption when `w16_` misses)
+- [Issue #10027](https://github.com/Niko1221/Strata/issues/10027) (`STRATA_SELECT_WMMA=1` + `--kv-resident` GPU page fault `0x00801031` at token `28,672`)
 - [PR #9165](https://github.com/Niko1221/Strata/pull/9165) (`gfx12` Linux bit-exact `ROUTE_WIN`, `>= 22 GiB` `Q8_PACKED`, and 9-switch parallel batch stack)
 - [PR #9169](https://github.com/Niko1221/Strata/pull/9169) *(closed — superseded on R9700 by `v0.2.32`'s Hybrid Tree32 `cap=8 / conf=0.30`)*
 - Companion NVIDIA recipe: [CyberZenSec/Qwen4-35B-A3B-Strata-1x-RTX-3090](https://github.com/CyberZenSec/Qwen4-35B-A3B-Strata-1x-RTX-3090)

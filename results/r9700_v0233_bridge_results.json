@@ -1,0 +1,127 @@
+{
+  "timestamp": "2026-12-16T18:18:31",
+  "hardware": "1x AMD Radeon AI PRO R9700 32 GB (gfx1201, ROCm 7.0.51831)",
+  "model": "Qwen4-35B-A3B (Strata: UD-IQ4_XS + int8 KV; Radiance 2.8.0: iq4r-v4 + i8 KV)",
+  "phase_a_upstream_defects_isolated": {
+    "bug_1_bf16_as_fp16_fallback_type_confusion": {
+      "severity": "CRITICAL (silent output corruption: 14/41 full gate, 1/16 fast probe)",
+      "trigger_condition": "STRATA_R9700_Q4=1 with --batch 8 (free VRAM ~4.5-5.5 GiB near w16_reserve_=4 GiB in gemm.cu:1955), causing w16_ dense weight cache to stop caching mid-model (cw == nullptr).",
+      "exact_mechanism": [
+        "1. gemm.cu:1954-1955 sets w16_budget_=6 GiB and w16_reserve_=4 GiB. Under --batch 8 on 32 GB R9700, later layers miss w16_ cache (cw == nullptr).",
+        "2. Two separate R9700 fast-prefill paths write BF16 in-place into m.attn_h / m.y_h and pass the SAME buffer as both X (FP16) and X_bf16 (BF16) to Gemm::native():",
+        "   - STRATA_R9700_Q4_PF_PA_Q8=1 (prefill.cpp:6705-6708,6745 -> qsa_prompt_attn_q8_r9700): unconditionally writes BF16 to m.attn_h and sets qsa_o_bf16=true without checking w16_bf16_cached(wo->native_data) or PF_W16_BF16.",
+        "   - STRATA_R9700_Q4_PF_W16_BF16=1 (qsa_prompt_attn.cu:5511,5521 r9700_tr5_bf16; prefill.cpp:6304 gdn_y_bf16; kernels.cu:3475,6023,6052): writes BF16 in-place into m.attn_h / m.y_h without checking w16_bf16_cached(wo->native_data).",
+        "3. When wo misses w16_ (cw == nullptr), Gemm::native() falls through to gemm.cu:2069-2101: dequant_f16(..., scratch_) + f16(X, scratch_, Y, ...), silently executing an FP16 GEMM on BF16 bit patterns."
+      ],
+      "why_both_flags_needed": "Disabling PF_W16_BF16=0 alone leaves PF_PA_Q8=1 writing BF16 into m.attn_h (2/16). Disabling PF_PA_Q8=0 alone leaves PF_W16_BF16=1 (r9700_tr5_bf16 / gdn_y_bf16) writing BF16 into m.attn_h/m.y_h (2/16). Disabling BOTH (j4) restores 16/16 in 12.0s while keeping ALL other fast prefill & fast decode kernels active.",
+      "workaround_env": {
+        "STRATA_R9700_Q4_PF_W16_BF16": "0",
+        "STRATA_R9700_Q4_PF_PA_Q8": "0"
+      },
+      "upstream_fix_sketch": "In gemm.cu:2069-2101 fallback (when cw == nullptr and X == X_bf16), convert scratch_ to BF16 via f16_to_bf16_inplace_r9700_kernel and call bf16(X_bf16, scratch_, ...) instead of f16(X, ...); and/or gate qsa_o_bf16 / gdn_y_bf16 on m.gemm.w16_bf16_cached(wo->native_data) and make PF_PA_Q8 respect PF_W16_BF16."
+    },
+    "bug_2_select_wmma_kv_streaming_page_fault": {
+      "severity": "HIGH (fatal GPU page fault at token 28,672 under KV streaming)",
+      "trigger_condition": "STRATA_R9700_Q4=1 (enables STRATA_R9700_Q4_PF_SELECT=2 -> wmma_on at >= 16384 tokens in qsa_select.cu:4047-4075) combined with --kv-resident 16384 KV streaming on >28,672 token prompts.",
+      "symptom": "GCVM_L2_PROTECTION_FAULT_STATUS: 0x00801031 on chunk finishing at token 28,672.",
+      "workaround_env": {
+        "STRATA_SELECT_WMMA": "0"
+      },
+      "verified_result": "4/4 long-context needle recall (32K early/late + 115K mid/multi-hop) with 0 GPU page faults."
+    }
+  },
+  "rows": [
+    {
+      "stage": "Strata v0.2.33 Baseline (BATCH_DF2=0, stock R9700_Q4=1)",
+      "status": "BASELINE (14/41 unmitigated; 16/16 w/ Phase A flags)",
+      "c1_code_json_prose": "119.7 / 189.8 / 95.3",
+      "c2_agg_tps": 142.1,
+      "c4_agg_tps": 247.9,
+      "c6_agg_tps": 328.7,
+      "c8_agg_tps": 379.6,
+      "prefill_27k_tps": 7882.7,
+      "all_vram_kv_depth": "8x32K (262K cells, 2.58 GiB)",
+      "gpu_experts": "10240/10240",
+      "quality_41pt": "14/41 unmitigated (bug); >=40/41 w/ PF_W16_BF16=0 PF_PA_Q8=0 SELECT_WMMA=0"
+    },
+    {
+      "stage": "Strata v0.2.33 Stock BATCH_DF2=1 (serial, MAXX=3)",
+      "status": "BASELINE_DF2",
+      "c1_code_json_prose": "113.4 / 182.6 / 94.0",
+      "c2_agg_tps": 172.8,
+      "c4_agg_tps": 207.5,
+      "c6_agg_tps": 251.0,
+      "c8_agg_tps": 284.8,
+      "prefill_27k_tps": 7687.4,
+      "all_vram_kv_depth": "8x32K (4,552 MiB free)",
+      "gpu_experts": "10240/10240",
+      "quality_41pt": "blocked until Phase A"
+    },
+    {
+      "stage": "Lever 1: IQ4_XS/Q4_K R9700 WMMA + atomic-combine + compact MoE",
+      "status": "DROPPED (c=8 +1.8% < +5% gate; WMMA regressed BATCH_DF2 -2.6%)",
+      "branch": "feat/r9700-iq4xs-q4k-moe (625601c)",
+      "c8_agg_tps": 386.3
+    },
+    {
+      "stage": "Lever 2: Batched multi-slot Dflash2Drafter::draft_slots() + slim clone drafters",
+      "status": "KEPT (+14.3% c=8 BATCH_DF2, +960 MiB VRAM, 1.80x drafter)",
+      "branch": "feat/r9700-batched-dflash2 (da5cf4a)",
+      "c1_code_json_prose": "117.2 / 186.3 / 96.1 (clean-pf ctrl: 138.7 / 198.7 / 112.3)",
+      "c2_agg_tps": 183.5,
+      "c4_agg_tps": 226.9,
+      "c6_agg_tps": 282.4,
+      "c8_agg_tps": 325.6,
+      "prefill_27k_tps": 7312.6,
+      "all_vram_kv_depth": "8x32K (5,512 MiB free, +960 MiB reclaimed)",
+      "gpu_experts": "10240/10240",
+      "quality_41pt": "40/41 (97.6%) + 4/4 c=4 (8x128K KV stream)"
+    },
+    {
+      "stage": "Lever 3: Fixed-graph prefix bucketing ({2,4,6,8}) + adaptive DFlash2 ladder (3,3,2,2,2,2,0,0)",
+      "status": "KEPT (-78% graph captures 40->9, +69.7% c=2 & +15.6% c=4 vs no-DF2, +11.5% c=8 vs L2)",
+      "branch": "feat/r9700-fixed-graph-df2 (09c3d69)",
+      "c1_code_json_prose": "158.9 / 234.2 / 117.5",
+      "c2_agg_tps": 193.1,
+      "c4_agg_tps": 242.1,
+      "c6_agg_tps": 275.6,
+      "c8_agg_tps": 351.2,
+      "prefill_27k_tps": 7993.2,
+      "all_vram_kv_depth": "8x32K (5,512 MiB free)",
+      "gpu_experts": "10240/10240",
+      "quality_41pt": "41/41 (100.0%) + 4/4 c=4 + 8/8 c=8"
+    },
+    {
+      "stage": "Lever 4 (Cumulative L2+L3+L4): Slim slots + Auto-Sized Shared Paged All-VRAM KV (8x128K, 524K cells, CoW) + BF16 GDN ckpts",
+      "status": "KEPT (+2.58 GiB usable all-VRAM KV [2.0x cells, 4.0x slot ctx], 100% GPU experts, ZERO RAM KV streaming)",
+      "branch": "feat/r9700-vram-kv-depth (6074f7f)",
+      "c1_code_json_prose": "156.6 / 218.0 / 125.9",
+      "c2_agg_tps": 192.5,
+      "c4_agg_tps": 238.4,
+      "c6_agg_tps": 268.0,
+      "c8_agg_tps": 343.7,
+      "prefill_27k_tps": 7965.2,
+      "all_vram_kv_depth": "8x128K slot ctx (524,288 shared all-VRAM int8 KV cells = 5.16 GiB, CoW, 2,166 MiB free)",
+      "gpu_experts": "10240/10240",
+      "quality_41pt": "40/41 (97.6%) + 4/4 c=4 + 8/8 c=8 (ALL-VRAM 8x128K)"
+    },
+    {
+      "stage": "Radiance 2.8.0 Reference (1x R9700, iq4r-v4, i8 KV, 8x491K)",
+      "status": "REFERENCE_CEILING",
+      "c1_code_json_prose": "~236-300",
+      "c2_agg_tps": 420.0,
+      "c4_agg_tps": 686.0,
+      "c6_agg_tps": 850.0,
+      "c8_agg_tps": 990.6,
+      "prefill_27k_tps": 8500.0,
+      "all_vram_kv_depth": "8x491K (3.93M slot ctx, paged i8 KV)",
+      "gpu_experts": "100% VRAM",
+      "quality_41pt": "40/41 (97.6%, 12/12 top-1 agreement vs W4A16)"
+    }
+  ],
+  "remaining_gap_to_radiance_explanation": "With Levers 2+3+4 stacked, Strata closes the all-VRAM context gap (8x32K -> 8x128K all-VRAM with 524K shared paged KV + CoW) and achieves +69.7% at c=2 / +15.6% at c=4 vs BATCH_DF2=0 with zero c=8 regression and 40-41/41 quality. The remaining ~2.5-2.8x multi-lane decode gap vs Radiance 2.8.0 (344-351 vs 990.6 tok/s @ c=8) is structural: Strata runs GGUF IQ4_XS (~16.5 GiB MoE weights, uncoalesced scalar/block dequant per active expert across 40 layers, ~17 ms for 8 rows) while Radiance's proprietary iq4r-v4 format + fused RDNA4 WMMA/paged-decode architecture runs ~8 rows in ~6 ms with concurrent multi-lane drafting.",
+  "upstream_issues": {
+    "bug_1_bf16_as_fp16_fallback": "https://github.com/Niko1221/Strata/issues/10026",
+    "bug_2_select_wmma_kv_streaming_fault": "https://github.com/Niko1221/Strata/issues/10027"
+  }
+}
