@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Build native RDNA4 gfx1201 Wide-64 (STRATA_WINDOW_MAX_T=64) Strata HIP engine
+# Optional source build of native RDNA4 gfx1201 Wide-64 (STRATA_WINDOW_MAX_T=64) Strata HIP engine
 # and optional GPU vision encoder (strata-vision-hip) inside ROCm 7.0 Docker.
+# Note: Starting with Strata v0.2.34, the official prebuilt strata-q4-lite-0.1.84-linux-x86_64-hip-rx9070.tar.gz
+# already ships compiled at W=64 with bundled ROCm 7 libs and strata-vision-hip, so source builds are optional.
 set -euo pipefail
 
 STRATA_HOME="${STRATA_HOME:-$HOME/strata-qwen4-r9700}"
 STRATA_REPO="${STRATA_REPO:-https://github.com/Niko1221/Strata.git}"
-STRATA_REF="${STRATA_REF:-v0.2.32}"
-APPLY_GFX12_PRS="${APPLY_GFX12_PRS:-1}"   # 1 = cherry-pick PR #9165 defaults if not yet merged (#9169 superseded by v0.2.32 Tree32)
+STRATA_REF="${STRATA_REF:-v0.2.34}"
+APPLY_GFX12_PRS="${APPLY_GFX12_PRS:-0}"   # 0 = stock v0.2.34 (serve.sh sets all PR #9165 switches explicitly)
 BUILD_VISION="${BUILD_VISION:-1}"         # 1 = also build strata-vision-hip (gfx1201 GPU vision)
 HIP_ARCH="${HIP_ARCH:-gfx1201}"
 ROCM_IMAGE="${ROCM_IMAGE:-rocm/dev-ubuntu-24.04:7.0-complete}"

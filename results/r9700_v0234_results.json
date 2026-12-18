@@ -1,0 +1,83 @@
+{
+  "timestamp": "2026-12-18",
+  "release": "Niko1221/Strata v0.2.34 (engine 0.1.84, control 0.1.84)",
+  "package": "strata-q4-lite-0.1.84-linux-x86_64-hip-rx9070.tar.gz (prebuilt W=64, bundled ROCm 7 + strata-vision-hip)",
+  "hardware": "1x AMD Radeon AI PRO R9700 32 GB (gfx1201, RDNA4, Linux ROCm 7.0)",
+  "model": "Qwen4-35B-A3B UD-IQ4_XS (10,240/10,240 GPU experts, int8 KV, Q8_0 PLE mmap, DFlash2 Q4_0 + Q4_0 selector, zero-doorbell graph ON)",
+  "upstream_issues_verified": {
+    "issue_10026": "STILL REPRODUCIBLE in v0.2.34 (unmitigated STRATA_R9700_Q4=1 scores 8/16 on fast-probe: json=1/6, tools=3/6; mitigated with STRATA_R9700_Q4_PF_W16_BF16=0 STRATA_R9700_Q4_PF_PA_Q8=0 -> 40/41)",
+    "issue_10027": "Mitigated via STRATA_SELECT_WMMA=0 (4/4 32K + 115K needle recall, 0 page faults)",
+    "issue_10247": "NEW in v0.2.34: combining STRATA_KQP_R9700=1 + STRATA_R9700_Q4=1 deadlocks GPU on first 4-token verify window (watchdog kill -> HTTP 503). Do not combine both switches."
+  },
+  "results": [
+    {
+      "arm": "v0.2.34 prebuilt R9700_Q4=1 + SHARED_KV_POOL=1 + PREFIX_COW=1 (8x128K ALL-VRAM, BATCH_DF2=0, #10026/#10027 mitigated)",
+      "recommended": true,
+      "max_context": 131072,
+      "slots": 8,
+      "shared_kv_cells": 262144,
+      "gpu_experts": "10240/10240",
+      "start_free_vram_mib": 5018,
+      "batch_captures": 38,
+      "solo_tps": {"code": 217.7, "json": 308.5, "prose": 147.0},
+      "multi_agg_tps": {"c2": 156.5, "c4": 266.1, "c6": 358.0, "c8": 406.8},
+      "prefill_27k_tps": 8313.7,
+      "quality_gate": {
+        "score": "40/41 (97.6%)",
+        "categories": {"code": "10/10", "tools": "5/6", "json": "6/6", "math_logic": "12/12", "antiloop": "3/3", "long_context": "4/4"},
+        "batch_c4_check": "4/4",
+        "batch_c8_check": "8/8"
+      }
+    },
+    {
+      "arm": "v0.2.34 prebuilt R9700_Q4=1 (8x32K private all-VRAM, BATCH_DF2=0, #10026/#10027 mitigated)",
+      "max_context": 32768,
+      "slots": 8,
+      "gpu_experts": "10240/10240",
+      "start_free_vram_mib": 5724,
+      "batch_captures": 31,
+      "solo_tps": {"code": 197.4, "json": 271.6, "prose": 136.6},
+      "multi_agg_tps": {"c2": 150.8, "c4": 255.9, "c6": 325.5, "c8": 413.8},
+      "prefill_27k_tps": 7628.4
+    },
+    {
+      "arm": "v0.2.34 prebuilt R9700_Q4=1 + BATCH_DF2=1 MAXX=3 (8x32K, #10026/#10027 mitigated)",
+      "max_context": 32768,
+      "slots": 8,
+      "gpu_experts": "10240/10240",
+      "start_free_vram_mib": 4380,
+      "batch_captures": 37,
+      "solo_tps": {"code": 179.5, "json": 257.6, "prose": 147.7},
+      "multi_agg_tps": {"c2": 237.2, "c4": 288.5, "c6": 323.8, "c8": 355.0},
+      "prefill_27k_tps": 8768.9
+    },
+    {
+      "arm": "v0.2.34 prebuilt STRATA_KQP_R9700=1 alone (8x32K, BATCH_DF2=0)",
+      "max_context": 32768,
+      "slots": 8,
+      "shared_kv_cells": 131072,
+      "gpu_experts": "10240/10240",
+      "start_free_vram_mib": 7598,
+      "batch_captures": 29,
+      "solo_tps": {"code": 187.3, "json": 246.2, "prose": 137.8},
+      "multi_agg_tps": {"c2": 150.4, "c4": 239.8, "c6": 278.8, "c8": 305.5},
+      "prefill_27k_tps": 6361.5,
+      "fast_probe": "15/16 (json=6/6, tools=5/6, math4=4/4)"
+    }
+  ],
+  "baselines_for_comparison": {
+    "v0.2.33_stock_nodf2_8x32k": {
+      "solo_tps": {"code": 119.7, "json": 189.8, "prose": 95.3},
+      "multi_agg_tps": {"c2": 142.1, "c4": 247.9, "c6": 328.7, "c8": 379.6},
+      "prefill_27k_tps": 7882.7,
+      "start_free_vram_mib": 4552
+    },
+    "v0.2.33_levers234_shared_8x128k": {
+      "solo_tps": {"code": 156.6, "json": 218.0, "prose": 125.9},
+      "multi_agg_tps": {"c2": 192.5, "c4": 238.4, "c6": 268.0, "c8": 343.7},
+      "prefill_27k_tps": 7965.2,
+      "start_free_vram_mib": 2166,
+      "quality_gate": "40/41 + 4/4 c=4 + 8/8 c=8"
+    }
+  }
+}

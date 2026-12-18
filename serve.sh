@@ -1,65 +1,86 @@
 #!/usr/bin/env bash
 # Launch Qwen4-35B-A3B on 1x AMD Radeon AI PRO R9700 32 GB (gfx1201) at 100% GPU experts (10,240/10,240).
 #
-# Verified presets (select via PROFILE=...; add R9700_FAST=1 for v0.2.32 fast mode):
-#   8x32k-vram     (v0.2.32) 8x32K  (262K)  all-VRAM int8 KV, text-only  -> 311/313 c=1, 366 c=8, 8.7K prefill (R9700_FAST=1; +36% c=2 w/ BATCH_DF2=1)
-#   6x128k-vram    (default) 6x128K (786K)  all-VRAM int8 KV, text-only  -> 100% GPU experts (note: v0.2.32 guard caps unstreamed 128K slots)
-#   6x256k-vision            6x256K (1.57M) int8 KV (48K hot) + GPU vis  -> 100% GPU experts, 16 img in 4.21s
-#   4x256k-vision            4x256K (1.05M) int8 KV (96K hot) + GPU vis  -> 100% GPU experts, fast deep 256K
-#   8x256k-vision            8x256K (2.10M) k8v4 KV (48K hot) + GPU vis  -> 100% GPU experts, 2.1M total slot ctx
-#   8x128k-hot80k            8x128K (1.05M) int8 KV (80K hot), text-only -> 100% GPU experts, max 128K concurrency
+# Verified presets (select via PROFILE=...; add R9700_FAST=1 for v0.2.34 fast mode):
+#   8x128k-shared  (v0.2.34) 8x128K (1.05M) shared paged all-VRAM int8 KV + CoW -> 218/309 c=1, 406.8 c=8, 8.3K prefill, 5.0 GiB free, 40/41 gate
+#   8x32k-vram     (v0.2.34) 8x32K  (262K)  private all-VRAM int8 KV, text-only -> 197/272 c=1, 413.8 c=8 (or 237/289/355 @ c=2/4/8, 8.8K pf w/ BATCH_DF2=1)
+#   6x128k-vram              6x128K (786K)  all-VRAM int8 KV, text-only         -> 100% GPU experts (on v0.2.34, prefer 8x128k-shared)
+#   6x256k-vision            6x256K (1.57M) int8 KV (48K hot) + GPU vis         -> 100% GPU experts, 16 img in 4.21s
+#   4x256k-vision            4x256K (1.05M) int8 KV (96K hot) + GPU vis         -> 100% GPU experts, fast deep 256K
+#   8x256k-vision            8x256K (2.10M) k8v4 KV (48K hot) + GPU vis         -> 100% GPU experts, 2.1M total slot ctx
+#   8x128k-hot80k            8x128K (1.05M) int8 KV (80K hot), text-only        -> 100% GPU experts, max 128K concurrency
 set -euo pipefail
 
 STRATA_HOME="${STRATA_HOME:-$HOME/strata-qwen4-r9700}"
 MODELS_DIR="${MODELS_DIR:-$STRATA_HOME/models}"
 BIN_DIR="${BIN_DIR:-$STRATA_HOME/bin-gfx1201-w64}"
-CTRL_DIR="${CTRL_DIR:-$STRATA_HOME/src/Strata/terminal}"
-PYBIN="${PYBIN:-python3}"
+CTRL_DIR="${CTRL_DIR:-$STRATA_HOME/control}"
+if [ ! -d "$CTRL_DIR" ] && [ -d "$STRATA_HOME/src/Strata/terminal" ]; then
+  CTRL_DIR="$STRATA_HOME/src/Strata/terminal"
+fi
+if [ -z "${PYBIN:-}" ]; then
+  if [ -x "$CTRL_DIR/python/bin/python3" ]; then
+    PYBIN="$CTRL_DIR/python/bin/python3"
+  else
+    PYBIN="python3"
+  fi
+fi
 
-PROFILE="${PROFILE:-8x32k-vram}"
+PROFILE="${PROFILE:-8x128k-shared}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-18041}"
 PLE_IO="${PLE_IO:-direct}"            # direct/mmap = works on 32 GB RAM hosts; ram = optional on >=64 GB RAM
 EFFORT="${EFFORT:-off}"               # off | low | medium | high
-R9700_FAST="${R9700_FAST:-0}"         # 0 = v0.2.32/v0.2.33 bit-exact R9700 default; 1 = opt-in STRATA_R9700_Q4=1 fast mode
-R9700_SAFE_PREFILL="${R9700_SAFE_PREFILL:-1}" # 1 = apply upstream #10026/#10027 workarounds (PF_W16_BF16=0, PF_PA_Q8=0, SELECT_WMMA=0) when R9700_FAST=1
-BATCH_DF2="${BATCH_DF2:-0}"           # 0 = peak c=1 & c=8 (366 tok/s); 1 = fixed-width MAXX=3 (+36% c=2, +8% c=4, +7% c=6) w/ backoff >6
+R9700_FAST="${R9700_FAST:-1}"         # 1 = STRATA_R9700_Q4=1 fast mode (v0.2.34: 218/309 solo, 407-414 c=8); 0 = bit-exact default
+R9700_SAFE_PREFILL="${R9700_SAFE_PREFILL:-1}" # 1 = apply upstream #10026/#10027 workarounds (still required in v0.2.34: 8/16 unmitigated vs 40/41 mitigated)
+BATCH_DF2="${BATCH_DF2:-0}"           # 0 = peak c=1 & c=8 (407-414 tok/s); 1 = fixed-width MAXX=3 (237 c=2, 289 c=4, 355 c=8, 8.8K prefill)
 BATCH_WIDE_DF2="${BATCH_WIDE_DF2:-1}"
 BATCH_DF2_CONF="${BATCH_DF2_CONF:-0}" # 0 = fixed draft width (0 graph evictions)
-BATCH_DF2_MAXX="${BATCH_DF2_MAXX:-3}" # 3 drafts/slot/window (54-61% BDONE acceptance on R9700)
+BATCH_DF2_MAXX="${BATCH_DF2_MAXX:-3}" # 3 drafts/slot/window
 BATCH_SUFFIX="${BATCH_SUFFIX:-0}"
-DF2_MAX_ACTIVE="${DF2_MAX_ACTIVE:-6}" # Auto-backoff above 6 active slots so c=8 keeps full ~366 tok/s undrafted speed
-EXTRA_BATCH="${EXTRA_BATCH:-1}"       # 1 = PR #9165 + parallel batch overlap switches (lifts R9700_FAST=1 c=8 to 366.3 tok/s)
-WIN_PREFILL="${WIN_PREFILL:-0}"       # 1 = pre-v0.2.32 16K prefill switch stack (v0.2.32 R9700_FAST=1 uses hipBLASLt)
+DF2_MAX_ACTIVE="${DF2_MAX_ACTIVE:-6}" # Optional backoff above 6 active slots
+EXTRA_BATCH="${EXTRA_BATCH:-1}"       # 1 = PR #9165 + parallel batch overlap switches
+WIN_PREFILL="${WIN_PREFILL:-0}"       # 1 = legacy pre-v0.2.32 16K prefill switch stack
 
 # Apply preset defaults (any individual variable can still be overridden via env)
 case "$PROFILE" in
+  8x128k-shared)
+    : "${BATCH:=8}" "${MAX_CTX:=131072}" "${KV_FMT:=int8}" "${KV_RESIDENT:=0}"
+    : "${SHARED_KV_POOL:=1}" "${PREFIX_COW:=1}" "${NO_PREFILL_BORROW:=1}"
+    : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=4096}" "${VISION:=0}"
+    ;;
   8x32k-vram)
     : "${BATCH:=8}" "${MAX_CTX:=32768}" "${KV_FMT:=int8}" "${KV_RESIDENT:=0}"
+    : "${SHARED_KV_POOL:=0}" "${PREFIX_COW:=0}" "${NO_PREFILL_BORROW:=1}"
     : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=4096}" "${VISION:=0}"
     ;;
   6x128k-vram)
     : "${BATCH:=6}" "${MAX_CTX:=131072}" "${KV_FMT:=int8}" "${KV_RESIDENT:=0}"
+    : "${SHARED_KV_POOL:=0}" "${PREFIX_COW:=0}" "${NO_PREFILL_BORROW:=0}"
     : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=auto:16384}" "${VISION:=0}"
     ;;
   6x256k-vision)
     : "${BATCH:=6}" "${MAX_CTX:=262144}" "${KV_FMT:=int8}" "${KV_RESIDENT:=49152}"
+    : "${SHARED_KV_POOL:=0}" "${PREFIX_COW:=0}" "${NO_PREFILL_BORROW:=0}"
     : "${VRAM_RESERVE_MIB:=2200}" "${PREFILL:=auto:16384}" "${VISION:=1}"
     ;;
   4x256k-vision)
     : "${BATCH:=4}" "${MAX_CTX:=262144}" "${KV_FMT:=int8}" "${KV_RESIDENT:=98304}"
+    : "${SHARED_KV_POOL:=0}" "${PREFIX_COW:=0}" "${NO_PREFILL_BORROW:=0}"
     : "${VRAM_RESERVE_MIB:=2200}" "${PREFILL:=auto:16384}" "${VISION:=1}"
     ;;
   8x256k-vision)
     : "${BATCH:=8}" "${MAX_CTX:=262144}" "${KV_FMT:=k8v4}" "${KV_RESIDENT:=49152}"
+    : "${SHARED_KV_POOL:=0}" "${PREFIX_COW:=0}" "${NO_PREFILL_BORROW:=0}"
     : "${VRAM_RESERVE_MIB:=2200}" "${PREFILL:=auto:16384}" "${VISION:=1}"
     ;;
   8x128k-hot80k)
     : "${BATCH:=8}" "${MAX_CTX:=131072}" "${KV_FMT:=int8}" "${KV_RESIDENT:=81920}"
+    : "${SHARED_KV_POOL:=0}" "${PREFIX_COW:=0}" "${NO_PREFILL_BORROW:=0}"
     : "${VRAM_RESERVE_MIB:=512}" "${PREFILL:=auto:16384}" "${VISION:=0}"
     ;;
   *)
-    echo "Unknown PROFILE '$PROFILE'. Choose: 8x32k-vram | 6x128k-vram | 6x256k-vision | 4x256k-vision | 8x256k-vision | 8x128k-hot80k" >&2
+    echo "Unknown PROFILE '$PROFILE'. Choose: 8x128k-shared | 8x32k-vram | 6x128k-vram | 6x256k-vision | 4x256k-vision | 8x256k-vision | 8x128k-hot80k" >&2
     exit 1
     ;;
 esac
@@ -118,6 +139,8 @@ args = [
     "--lookup-max-t", "64",
     "--mtp-draft-vocab", "$DRAFT_VOCAB",
 ]
+if "$NO_PREFILL_BORROW" == "1":
+    args += ["--no-prefill-borrow"]
 if "$DRAFT_CAP":
     args += ["--draft-cap", "$DRAFT_CAP"]
 if "$DRAFT_CONF":
@@ -129,16 +152,21 @@ if batch > 1:
 if vision:
     args += ["--vision"]
 
-# Explicit PR #9165 bit-exact gfx12 switches (work on both stock v0.2.32 and PR #9165)
+# Explicit PR #9165 bit-exact gfx12 switches
+# Note: Do NOT combine STRATA_KQP_R9700=1 with STRATA_R9700_Q4=1 on v0.2.34 (Niko1221/Strata#10247 GPU deadlock).
 env = {
     "STRATA_ROUTE_WIN": "1",
     "STRATA_Q8_PACKED": "1",
 }
+if "$SHARED_KV_POOL" == "1":
+    env["STRATA_SHARED_KV_POOL"] = "1"
+    if "$PREFIX_COW" == "1":
+        env["STRATA_PREFIX_COW"] = "1"
 if "$R9700_FAST" == "1":
     env["STRATA_R9700_Q4"] = "1"
     if "$R9700_SAFE_PREFILL" == "1":
-        # Mitigate upstream Niko1221/Strata#10026 (silent BF16-as-FP16 fallback when w16_ misses
-        # under --batch 8) and #10027 (GCVM_L2_PROTECTION_FAULT at token 28,672 under --kv-resident).
+        # Mitigate upstream Niko1221/Strata#10026 (still reproduces 8/16 unmitigated in v0.2.34)
+        # and #10027 (GCVM_L2_PROTECTION_FAULT at token 28,672 under --kv-resident).
         env.update({
             "STRATA_R9700_Q4_PF_W16_BF16": "0",
             "STRATA_R9700_Q4_PF_PA_Q8": "0",
@@ -199,6 +227,9 @@ if win_prefill:
         "STRATA_SELECT_ALT_MIN_TOKENS": "0",
     })
 
+import os
+lib_dirs = ["$BIN_DIR"] if os.path.exists("$BIN_DIR/libamdhip64.so.7") else []
+
 cfg = {
     "exe": "$BIN_DIR/strata",
     "args": args,
@@ -211,7 +242,7 @@ cfg = {
     "parallel": batch,
     "host": "$HOST",
     "port": int("$PORT"),
-    "lib_dirs": [],
+    "lib_dirs": lib_dirs,
     "env": env,
     "effort": "$EFFORT",
     "log": "$LOG_PATH",
@@ -230,7 +261,10 @@ with open(cfg_path, "w") as f:
     json.dump(cfg, f, indent=2)
 PY
 
-echo "Launching profile=$PROFILE (batch=$BATCH, max_ctx=$MAX_CTX, kv=$KV_FMT, kv_resident=$KV_RESIDENT, vision=$VISION, ple_io=$PLE_IO) on ${HOST}:${PORT}"
+if [ -f "$BIN_DIR/libamdhip64.so.7" ]; then
+  export LD_LIBRARY_PATH="$BIN_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+echo "Launching profile=$PROFILE (batch=$BATCH, max_ctx=$MAX_CTX, kv=$KV_FMT, shared_kv=$SHARED_KV_POOL, kv_resident=$KV_RESIDENT, r9700_fast=$R9700_FAST, vision=$VISION, ple_io=$PLE_IO) on ${HOST}:${PORT}"
 cd "$CTRL_DIR"
 exec "$PYBIN" -m serve.server \
   --engine strata \
